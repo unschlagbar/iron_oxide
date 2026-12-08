@@ -54,6 +54,10 @@ pub struct VkBase {
     pub present_family: u32,
     pub graphics_queue: vk::Queue,
     pub present_queue: vk::Queue,
+
+    /// `VK_KHR_present_id` and `VK_KHR_present_wait` are enabled: a present
+    /// can carry an id, and `wait_for_present` tells when it is on screen.
+    pub present_wait: bool,
 }
 
 impl VkBase {
@@ -90,12 +94,14 @@ impl VkBase {
         let (physical_device, graphics_family, present_family) =
             select_physical_device(&instance, surface, config);
 
+        let present_wait = supports_present_wait(physical_device, api_version);
         let device = Self::create_logical_device(
             &instance,
             physical_device,
             graphics_family,
             present_family,
             config,
+            present_wait,
         );
 
         let graphics_queue = unsafe { device.get_device_queue(graphics_family, 0) };
@@ -112,6 +118,7 @@ impl VkBase {
                 present_family,
                 graphics_queue,
                 present_queue,
+                present_wait,
             },
             surface,
         )
@@ -193,10 +200,17 @@ impl VkBase {
         graphics_family: u32,
         present_family: u32,
         config: &DeviceConfig,
+        present_wait: bool,
     ) -> vk::Device {
+        let present_wait_names: &[&CStr] = if present_wait {
+            &[khr::present_id::NAME, khr::present_wait::NAME]
+        } else {
+            &[]
+        };
         let extensions: Vec<*const c_char> = [khr::swapchain::NAME]
             .iter()
             .chain(config.extensions)
+            .chain(present_wait_names)
             .map(|name| name.as_ptr())
             .collect();
 
@@ -231,6 +245,21 @@ impl VkBase {
             queue_create_info_count: queue_create_infos.len() as u32,
             queue_create_infos: queue_create_infos.as_ptr(),
             ..Default::default()
+        };
+        let mut present_id_feature = vk::PhysicalDevicePresentIdFeaturesKHR {
+            present_id: vk::TRUE,
+            ..Default::default()
+        };
+        let mut present_wait_feature = vk::PhysicalDevicePresentWaitFeaturesKHR {
+            present_wait: vk::TRUE,
+            ..Default::default()
+        };
+        let create_info = if present_wait {
+            create_info
+                .next(&mut present_id_feature)
+                .next(&mut present_wait_feature)
+        } else {
+            create_info
         };
 
         unsafe {
@@ -288,6 +317,24 @@ fn select_physical_device(
         .first()
         .map(|&(pd, gf, pf, _)| (pd, gf, pf))
         .expect("No suitable GPU!")
+}
+
+/// Whether the device has `VK_KHR_present_id` and `VK_KHR_present_wait`
+/// with their features. Optional: about half of Windows devices lack them.
+fn supports_present_wait(device: vk::PhysicalDevice, api_version: u32) -> bool {
+    // The feature query is core from Vulkan 1.1.
+    if api_version < vk::API_VERSION_1_1
+        || !supports_extensions(device, &[khr::present_id::NAME, khr::present_wait::NAME])
+    {
+        return false;
+    }
+    let mut present_id = vk::PhysicalDevicePresentIdFeaturesKHR::default();
+    let mut present_wait = vk::PhysicalDevicePresentWaitFeaturesKHR::default();
+    let mut features = vk::PhysicalDeviceFeatures2::default()
+        .next(&mut present_id)
+        .next(&mut present_wait);
+    device.get_features2(&mut features);
+    present_id.present_id == vk::TRUE && present_wait.present_wait == vk::TRUE
 }
 
 fn supports_extensions(device: vk::PhysicalDevice, wanted: &[&CStr]) -> bool {

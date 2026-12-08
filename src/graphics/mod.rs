@@ -14,6 +14,7 @@ mod swapchain;
 mod texture_atlas;
 mod vertex_description;
 mod vk_base;
+mod window_background;
 
 pub use asset_manager::AssetManager;
 pub use image::VulkanImage;
@@ -27,6 +28,7 @@ pub use swapchain::Swapchain;
 pub use texture_atlas::TextureAtlas;
 pub use vertex_description::VertexDescription;
 pub use vk_base::{DeviceConfig, GpuPreference, VkBase};
+pub use window_background::set_window_background;
 
 pub use draw_list::{Batch, DrawList};
 pub use host_buffer::{HostBuffer, allocate, as_bytes, find_memory_type};

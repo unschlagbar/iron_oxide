@@ -8,7 +8,7 @@ edition = "2024"
 [dependencies]
 sha1_smol = { version = "1.0", optional = true }
 base64 = { version = "0.23", optional = true }
-pyronyx = { version = "0.5", optional = true, features = ["rwh_06"] }
+pyronyx = { version = "0.5.1", optional = true, features = ["rwh_06"] }
 png = { version = "0.18", optional = true }
 crc32fast = { version = "1.5", optional = true }
 zip = { version = "9", optional = true }
@@ -31,12 +31,15 @@ winit = { version = "0.30", default-features = false, features = [
 [target.'cfg(all(not(target_os = "android"), not(target_os = "linux")))'.dependencies]
 winit = { version = "0.30", optional = true }
 
-# Already in the tree through winit; only the clipboard's features are added.
+# Already in the tree through winit, which enables the GDI and window
+# features itself; only the clipboard's features are new.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", optional = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [features]
@@ -44,7 +47,7 @@ default = ["vulkan"]
 # Reading and writing the system clipboard: Win32 on Windows, the protocol
 # itself on wayland.
 clipboard = ["dep:windows-sys"]
-vulkan = ["pyronyx", "winit", "png", "ndk", "crc32fast"]
+vulkan = ["pyronyx", "winit", "png", "ndk", "crc32fast", "dep:windows-sys"]
 x11 = ["winit/x11"]
 # TLS comes along by default: an http client without https is barely useful.
 # It stays separable because `ring` compiles C, which is worth avoiding on
