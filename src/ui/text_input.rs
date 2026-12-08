@@ -5,7 +5,7 @@ use std::{
 
 use winit::{
     event::{ElementState, KeyEvent, MouseButton},
-    keyboard::{Key, NamedKey},
+    keyboard::{Key, KeyCode, NamedKey},
     window::CursorIcon,
 };
 
@@ -18,6 +18,7 @@ use crate::{
         UiElement, UiEvent, UiRef,
         callback::StateChangeCtx,
         click::ClickCounter,
+        keys::shortcut_key,
         materials::{MSDFVertex, MatType, UiInstance},
         system::KeyModifiers,
         text_edit::{EditKind, History, Snapshot, word_at, word_left, word_right},
@@ -855,7 +856,7 @@ impl Widget for TextInput {
 impl TextInput {
     fn key(&mut self, element: UiRef, ui: &mut Ui, event: &KeyEvent) -> InputResult {
         let shift = ui.modifiers.contains(KeyModifiers::Shift);
-        let ctrl = ui.modifiers.contains(KeyModifiers::Ctrg);
+        let ctrl = ui.modifiers.contains(KeyModifiers::Ctrl);
 
         if self.multiline && event.logical_key == Key::Named(NamedKey::Enter) && !ctrl {
             self.insert(ui, element, "\n");
@@ -878,24 +879,46 @@ impl TextInput {
             }
         }
 
-        if ctrl && let Key::Character(c) = &event.logical_key {
-            match c.as_str() {
-                "a" | "A" => {
+        if ctrl && let Some(code) = shortcut_key(event) {
+            let used = match code {
+                KeyCode::KeyA => {
                     self.select_all();
                     ui.color_changed();
+                    true
                 }
-                "z" | "Z" if shift => self.redo(ui, element),
-                "z" | "Z" => self.undo(ui, element),
-                "y" | "Y" => self.redo(ui, element),
+                KeyCode::KeyZ if shift => {
+                    self.redo(ui, element);
+                    true
+                }
+                KeyCode::KeyZ => {
+                    self.undo(ui, element);
+                    true
+                }
+                KeyCode::KeyY => {
+                    self.redo(ui, element);
+                    true
+                }
                 #[cfg(feature = "clipboard")]
-                "c" | "C" => self.copy(),
+                KeyCode::KeyC => {
+                    self.copy();
+                    true
+                }
                 #[cfg(feature = "clipboard")]
-                "x" | "X" => self.cut(ui, element),
+                KeyCode::KeyX => {
+                    self.cut(ui, element);
+                    true
+                }
                 #[cfg(feature = "clipboard")]
-                "v" | "V" => self.paste(ui, element),
-                _ => return InputResult::None,
+                KeyCode::KeyV => {
+                    self.paste(ui, element);
+                    true
+                }
+                // Ctrl with an arrow or an erase key moves by words, below.
+                _ => false,
+            };
+            if used {
+                return InputResult::New;
             }
-            return InputResult::New;
         }
 
         let Key::Named(name) = event.logical_key else {

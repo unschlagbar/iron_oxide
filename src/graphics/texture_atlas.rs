@@ -85,7 +85,6 @@ impl TextureAtlas {
         &mut self,
         data: Vec<(u32, Decoder<R>, String)>,
         base: &VkBase,
-        mem_slot: usize,
         cmd_pool: CommandPool,
         mem_manager: &mut MemManager,
     ) {
@@ -162,7 +161,6 @@ impl TextureAtlas {
 
         mem_manager.upload_image(
             base,
-            mem_slot,
             cmd_pool,
             &mut image,
             ImageLayout::ShaderReadOnlyOptimal,

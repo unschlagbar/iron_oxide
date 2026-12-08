@@ -45,7 +45,7 @@ impl Ui {
             && event.logical_key == Key::Named(NamedKey::Tab)
             && !self
                 .modifiers
-                .intersects(KeyModifiers::Ctrg | KeyModifiers::Alt)
+                .intersects(KeyModifiers::Ctrl | KeyModifiers::Alt)
             && self.top_menu().is_none()
         {
             self.focus_next(self.modifiers.contains(KeyModifiers::Shift));

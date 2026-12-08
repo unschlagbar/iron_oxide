@@ -20,14 +20,8 @@ use crate::{
 
 pub const MAX_IMGS: u32 = 3;
 
-/// Host-visible memory every buffer is sub-allocated from: the per-frame
-/// draw data, and while an image uploads, its staging copy.
-const HOST_VISIBLE_POOL: u64 = 16 << 20;
 /// Device-local memory every texture is sub-allocated from.
-const DEVICE_LOCAL_POOL: u64 = 32 << 20;
-/// Slots in `MemManager::memory_pool`. The host-visible one stays mapped.
-pub const HOST_VISIBLE_SLOT: usize = 0;
-pub const DEVICE_LOCAL_SLOT: usize = 1;
+const TEXTURE_POOL: u64 = 32 << 20;
 /// Per [`MatType`], the image set each material binds: 0 for none, otherwise
 /// 1 + its index in `[image_view, msdf_view, atlas_view]` of `create_desc_sets`.
 const UI_MATERIAL_SETS: [usize; 6] = [0, 3, 0, 4, 2, 0];
@@ -51,21 +45,7 @@ pub struct Resources {
 
 impl Resources {
     pub fn new(base: &VkBase) -> Self {
-        let mut mem_manager = MemManager::new(base);
-        mem_manager.allocate_memory(
-            base,
-            mem_manager.host_visible,
-            HOST_VISIBLE_POOL,
-            HOST_VISIBLE_SLOT,
-        );
-        mem_manager.allocate_memory(
-            base,
-            mem_manager.device_local,
-            DEVICE_LOCAL_POOL,
-            DEVICE_LOCAL_SLOT,
-        );
-
-        mem_manager.map_memory(base, HOST_VISIBLE_SLOT, 0, u64::MAX);
+        let mem_manager = MemManager::new(base, TEXTURE_POOL);
 
         let pool_sizes = [
             DescriptorPoolSize {
@@ -397,7 +377,6 @@ impl Resources {
         let mut image = VulkanImage::create(base, &create_info);
         self.mem_manager.upload_image(
             base,
-            DEVICE_LOCAL_SLOT,
             cmd_pool,
             &mut image,
             ImageLayout::ShaderReadOnlyOptimal,

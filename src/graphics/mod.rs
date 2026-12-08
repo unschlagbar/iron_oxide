@@ -1,5 +1,3 @@
-//mod buffer;
-//mod camera;
 mod asset_manager;
 mod draw_list;
 pub mod formats;
@@ -22,7 +20,7 @@ pub use image::VulkanImage;
 pub use memory_manager::MemManager;
 pub use pipeline::Pipeline;
 pub use rect::intersect;
-pub use ressource_manager::{DEVICE_LOCAL_SLOT, HOST_VISIBLE_SLOT, Resources};
+pub use ressource_manager::Resources;
 pub use shader_modul::create_shader_modul;
 pub use single_time_commands::SinlgeTimeCommands;
 pub use swapchain::Swapchain;
@@ -31,6 +29,6 @@ pub use vertex_description::VertexDescription;
 pub use vk_base::{DeviceConfig, GpuPreference, VkBase};
 
 pub use draw_list::{Batch, DrawList};
-pub use host_buffer::{HostBuffer, allocate, find_memory_type};
+pub use host_buffer::{HostBuffer, allocate, as_bytes, find_memory_type};
 pub use material::CustomDraw;
 pub use material::Material;

@@ -4,6 +4,7 @@ use std::{
 };
 
 #[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
 pub struct Vec4 {
     pub x: f32,
     pub y: f32,

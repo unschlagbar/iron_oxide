@@ -794,7 +794,7 @@ bitflags! {
     #[derive(Debug, Clone, Copy, Default)]
     pub struct KeyModifiers: u8 {
         const Shift = 0b00000001;
-        const Ctrg = 0b00000010;
+        const Ctrl = 0b00000010;
         const Alt = 0b00000100;
     }
 }

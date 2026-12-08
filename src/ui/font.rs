@@ -63,7 +63,7 @@ pub struct Font {
 }
 
 impl Font {
-    #[cfg(test)]
+    #[cfg(all(test, ui_ref_check))]
     pub(crate) fn empty() -> Self {
         Self {
             name: String::new(),

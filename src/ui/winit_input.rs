@@ -84,7 +84,7 @@ impl Ui {
                 let state = modifiers.state();
                 self.modifiers = KeyModifiers::empty();
                 self.modifiers.set(KeyModifiers::Shift, state.shift_key());
-                self.modifiers.set(KeyModifiers::Ctrg, state.control_key());
+                self.modifiers.set(KeyModifiers::Ctrl, state.control_key());
                 self.modifiers.set(KeyModifiers::Alt, state.alt_key());
                 InputResult::None
             }

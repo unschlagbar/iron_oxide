@@ -135,7 +135,7 @@ impl NumberField {
             self.speed
         };
         *raw = (*raw + dx * speed).clamp(self.min, self.max);
-        let value = if ui.modifiers.contains(KeyModifiers::Ctrg) {
+        let value = if ui.modifiers.contains(KeyModifiers::Ctrl) {
             ((*raw / self.step).round() * self.step).clamp(self.min, self.max)
         } else {
             *raw
@@ -187,10 +187,10 @@ impl NumberField {
         self.interaction.state = FieldState::Idle;
         let child = &mut unsafe { element.as_mut() }.childs[0];
         child.flags.insert(ElementFlags::Transparent);
-        let typed = child.downcast_mut::<TextInput>().text.trim().parse::<f64>();
+        let typed = parse_number(&child.downcast_mut::<TextInput>().text);
 
         match typed {
-            Ok(value) if !matches!(change, StateChange::Escape) && value.is_finite() => {
+            Some(value) if !matches!(change, StateChange::Escape) => {
                 self.value = value.clamp(self.min, self.max);
                 self.report(element, ui, ValueChange::Commit(self.value));
             }
@@ -202,6 +202,19 @@ impl NumberField {
         // Also when committing: the typed text becomes the formatted value.
         self.show(element, ui);
     }
+}
+
+/// Reads a typed number. A comma counts as the decimal point, because the
+/// numpad's separator key types one on many layouts (German among them);
+/// thousands separators are not accepted.
+pub fn parse_number(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let value = if text.contains(',') {
+        text.replace(',', ".").parse::<f64>()
+    } else {
+        text.parse::<f64>()
+    };
+    value.ok().filter(|value| value.is_finite())
 }
 
 /// The `state_change` of a number field's input.

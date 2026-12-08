@@ -91,6 +91,16 @@ impl HostBuffer {
         };
     }
 
+    /// The whole buffer as the host sees it. Reading needs the GPU to be done
+    /// writing it.
+    pub fn bytes(&self) -> &[u8] {
+        if self.mapped.is_null() {
+            return &[];
+        }
+        // The mapping covers `capacity` bytes and lives as long as `self`.
+        unsafe { std::slice::from_raw_parts(self.mapped, self.capacity as usize) }
+    }
+
     pub fn destroy(&mut self, device: &vk::Device) {
         if self.buffer != vk::Buffer::null() {
             device.destroy_buffer(self.buffer, None);
@@ -98,6 +108,14 @@ impl HostBuffer {
         }
         *self = Self::empty(self.usage);
     }
+}
+
+/// The bytes of `data`, as they go to the GPU.
+///
+/// # Safety
+/// `T` has no padding bytes: plain numbers, `#[repr(C)]` and tightly packed.
+pub unsafe fn as_bytes<T>(data: &[T]) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(data.as_ptr().cast(), size_of_val(data)) }
 }
 
 pub fn find_memory_type(base: &VkBase, type_bits: u32, wanted: MemoryPropertyFlags) -> Option<u32> {

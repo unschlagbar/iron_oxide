@@ -1,13 +1,10 @@
-use png::Encoder;
 use pyronyx::vk::{
-    AccessFlags, Buffer, BufferImageCopy, BufferUsageFlags, CommandBuffer, CommandPool,
-    DependencyFlags, Device, Extent3D, Format, Image, ImageAspectFlags, ImageCreateInfo,
-    ImageLayout, ImageMemoryBarrier, ImageSubresourceLayers, ImageSubresourceRange, ImageView,
-    ImageViewCreateInfo, ImageViewType, Offset3D, PipelineStageFlags,
+    AccessFlags, Buffer, BufferImageCopy, CommandBuffer, DependencyFlags, Device, Extent3D, Format,
+    Image, ImageAspectFlags, ImageCreateInfo, ImageLayout, ImageMemoryBarrier,
+    ImageSubresourceLayers, ImageSubresourceRange, ImageView, ImageViewCreateInfo, ImageViewType,
+    Offset3D, PipelineStageFlags,
 };
-use std::{fmt::Debug, fs::File, io::BufWriter};
-
-use crate::graphics::{Resources, SinlgeTimeCommands};
+use std::fmt::Debug;
 
 use super::VkBase;
 
@@ -174,75 +171,6 @@ impl VulkanImage {
             ..Default::default()
         };
         self.view = base.device.create_image_view(&create_info, None).unwrap()
-    }
-
-    pub fn save_to_png(
-        &self,
-        base: &VkBase,
-        resources: &mut Resources,
-        cmd_pool: CommandPool,
-        extent: Extent3D,
-        path: &str,
-    ) {
-        let size = extent.width as usize * extent.height as usize * 4;
-
-        let (staging_buffer, offset) = resources.mem_manager.create_buffer(
-            base,
-            0,
-            size as u64,
-            BufferUsageFlags::TransferDst,
-        );
-        let mut img = self.clone();
-
-        let cmd_buf = SinlgeTimeCommands::begin(base, cmd_pool);
-
-        img.trasition_layout(cmd_buf, ImageLayout::TransferSrcOptimal);
-
-        let region = BufferImageCopy {
-            buffer_offset: 0,
-            buffer_row_length: 0,
-            buffer_image_height: 0,
-            image_subresource: ImageSubresourceLayers {
-                aspect_mask: ImageAspectFlags::Color,
-                mip_level: 0,
-                base_array_layer: 0,
-                layer_count: 1,
-            },
-            image_offset: Offset3D::default(),
-            image_extent: extent,
-        };
-        cmd_buf.copy_image_to_buffer(
-            self.image,
-            ImageLayout::TransferSrcOptimal,
-            staging_buffer,
-            &[region],
-        );
-
-        img.trasition_layout(cmd_buf, self.layout);
-        SinlgeTimeCommands::end(base, cmd_pool, cmd_buf);
-
-        let mut buf: Vec<u8> = Vec::with_capacity(size);
-
-        unsafe {
-            let src = resources.mem_manager.memory_pool[0].get_ptr(offset as usize);
-            buf.as_mut_ptr()
-                .copy_from_nonoverlapping(src as *const u8, size);
-            buf.set_len(size);
-        };
-
-        // 6. PNG schreiben
-        let file = File::create(path).expect("Failed to create PNG file");
-        let mut w = BufWriter::new(file);
-
-        let mut encoder = Encoder::new(&mut w, extent.width, extent.height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fastest);
-
-        let mut writer = encoder.write_header().unwrap();
-        writer.write_image_data(&buf).unwrap();
-
-        resources.mem_manager.pop_buffer(base);
     }
 
     pub fn destroy_view(&mut self, device: &Device) {

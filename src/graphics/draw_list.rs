@@ -6,7 +6,7 @@ use pyronyx::vk::{
     BufferUsageFlags, CommandBuffer, DescriptorSet, IndexType, PipelineBindPoint, Rect2D,
 };
 
-use super::{CustomDraw, HostBuffer, Material, VertexDescription, VkBase};
+use super::{CustomDraw, HostBuffer, Material, VertexDescription, VkBase, as_bytes};
 use crate::ui::{DrawInfo, Layer, materials::MatType};
 
 /// Offsets into the buffer are rounded up to this, which covers the alignment
@@ -181,8 +181,8 @@ impl DrawList {
         instances: &[T],
         info: &DrawInfo,
     ) {
-        let bytes =
-            unsafe { slice::from_raw_parts(instances.as_ptr().cast(), size_of_val(instances)) };
+        // Instances are `#[repr(C)]` without padding, as their materials read them.
+        let bytes = unsafe { as_bytes(instances) };
         self.batch_for::<T>(mat_type, info)
             .instance_data
             .extend_from_slice(bytes);
@@ -269,12 +269,7 @@ impl DrawList {
             }
             let range = &self.ranges[batch.mat_type as usize];
             let stride = materials[batch.mat_type as usize].stride as u64;
-            let index_bytes = unsafe {
-                slice::from_raw_parts(
-                    batch.index_data.as_ptr().cast(),
-                    size_of_val(batch.index_data.as_slice()),
-                )
-            };
+            let index_bytes = unsafe { as_bytes(&batch.index_data) };
             self.buffer.write(
                 range.instances + batch.first_instance as u64 * stride,
                 &batch.instance_data,
@@ -379,14 +374,15 @@ pub struct Batch<'a> {
 
 impl Batch<'_> {
     pub fn push_vertex<T: VertexDescription>(&mut self, value: &T) {
-        let bytes = unsafe { slice::from_raw_parts((value as *const T).cast(), size_of::<T>()) };
+        // Vertices are `#[repr(C)]` without padding, as their description says.
+        let bytes = unsafe { as_bytes(slice::from_ref(value)) };
         self.vertex_data.extend_from_slice(bytes);
     }
 
     /// A quad as the triangles 0 1 2 and 1 2 3, so corners 0 and 3 are opposite.
     pub fn push_rect<T: VertexDescription>(&mut self, corners: &[T; 4]) {
         let first = (self.vertex_data.len() / size_of::<T>()) as u32;
-        let bytes = unsafe { slice::from_raw_parts(corners.as_ptr().cast(), size_of_val(corners)) };
+        let bytes = unsafe { as_bytes(corners) };
         self.vertex_data.extend_from_slice(bytes);
         self.index_data.extend_from_slice(&[
             first,

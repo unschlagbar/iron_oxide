@@ -1,5 +1,7 @@
 mod click;
 mod font;
+mod keys;
+mod number_field;
 mod popup;
 #[cfg(ui_ref_check)]
 mod ref_check;
@@ -7,13 +9,14 @@ mod scroll_panel;
 mod splitter;
 mod text_edit;
 
-use crate::{
-    graphics::formats::RGBA,
-    ui::{Metrics, Palette, Theme},
-};
-
 /// A theme for tests that build a `Ui`; its colours are never looked at.
-fn theme() -> Theme {
+#[cfg(ui_ref_check)]
+fn theme() -> crate::ui::Theme {
+    use crate::{
+        graphics::formats::RGBA,
+        ui::{Metrics, Palette, Theme},
+    };
+
     let color = RGBA::ZERO;
     Theme {
         colors: Palette {

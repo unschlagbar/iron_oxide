@@ -2,6 +2,7 @@ use std::ops::{Index, IndexMut};
 
 use super::Vec4;
 
+#[repr(C)]
 pub struct Matrix4 {
     pub x: Vec4,
     pub y: Vec4,
