@@ -1,7 +1,10 @@
-use std::{range::Range, time::Instant};
+use std::{
+    range::Range,
+    time::{Duration, Instant},
+};
 
 use winit::{
-    event::{ElementState, KeyEvent},
+    event::{ElementState, KeyEvent, MouseButton},
     keyboard::{Key, NamedKey},
     window::CursorIcon,
 };
@@ -14,13 +17,18 @@ use crate::{
         Align, BuildContext, DrawInfo, InputResult, QueuedEvent, Text, TextInputContext, Ui,
         UiElement, UiEvent, UiRef,
         callback::StateChangeCtx,
+        click::ClickCounter,
         materials::{MSDFVertex, MatType, UiInstance},
         system::KeyModifiers,
+        text_edit::{EditKind, History, Snapshot, word_at, word_left, word_right},
         text_layout::{TextLayout, TextLine},
         units::FlexAlign,
-        widget::Widget,
+        widget::{Focusable, Widget},
     },
 };
+
+/// How long the caret stays on, and then off.
+const CARET_BLINK: Duration = Duration::from_millis(500);
 
 pub struct TextInput {
     pub placeholder: &'static str,
@@ -50,6 +58,11 @@ pub struct TextInput {
     /// caller: what the field says *about* its content, not what the pointer is
     /// doing to it.
     pub highlights: Vec<Highlight>,
+    history: History,
+    clicks: ClickCounter,
+    /// How far a line that does not wrap is moved left to keep the caret in
+    /// view, in pixels.
+    scroll: f32,
 
     pub message: u16,
     pub on_input: Option<fn(&mut TextInputContext)>,
@@ -82,6 +95,9 @@ impl TextInput {
             selection: None,
             goal_x: None,
             highlights: Vec::new(),
+            history: History::default(),
+            clicks: ClickCounter::default(),
+            scroll: 0.0,
 
             message: 0,
             on_input: Some(default_on_input),
@@ -125,7 +141,7 @@ impl TextInput {
             .ceil() as i16;
 
             let y = self.line_y(line_idx) as i16;
-            resources.add(
+            resources.ui.add(
                 MatType::Basic,
                 UiInstance {
                     color,
@@ -234,23 +250,31 @@ impl TextInput {
         self.text.chars().count()
     }
 
+    /// Replaces the text from outside; what was typed before cannot be undone.
     pub fn set_new(&mut self, text: String) {
         self.text = text;
+        self.history.clear();
         self.dirty = true;
     }
 
     pub fn push_text(&mut self, text: &str) {
         self.text += text;
+        self.history.clear();
         self.dirty = true;
     }
 
+    /// Takes the keyboard focus, as a click on the field does.
     pub fn focus(&mut self, ui: &mut Ui, element: UiRef) {
+        ui.set_focus(element);
+        self.begin_editing(ui, element);
+    }
+
+    fn begin_editing(&mut self, ui: &mut Ui, element: UiRef) {
         if let Some(state_change) = self.state_change {
             let cxt = StateChangeCtx::new(ui, element, StateChange::Focus);
             state_change(cxt);
         }
-        ui.set_focus(element);
-        ui.set_ticking(element);
+        ui.schedule(element, Instant::now());
     }
 
     fn set_cursor(&mut self, index: usize) {
@@ -260,6 +284,16 @@ impl TextInput {
             index,
             start_time: Instant::now(),
             is_on: true,
+        });
+    }
+
+    /// Selects the whole text and puts the cursor at its end.
+    pub fn select_all(&mut self) {
+        let len = self.char_len();
+        self.set_cursor(len);
+        self.selection = (len > 0).then_some(Selection {
+            anchor: 0,
+            range: len,
         });
     }
 
@@ -288,31 +322,14 @@ impl TextInput {
             state_change(cxt);
         }
 
-        ui.remove_tick(element.id);
+        ui.cancel(element.id);
         let event = if matches!(change, StateChange::Submit) {
             UiEvent::Submit
         } else {
             UiEvent::UnFocus
         };
 
-        ui.set_event(QueuedEvent::new(&element, event, this.message));
-    }
-
-    pub fn move_cursor(&mut self, offset: isize) {
-        let i;
-        let char_len = self.char_len();
-
-        if let Some(cursor) = &mut self.cursor {
-            if char_len == 0 {
-                i = 0;
-            } else {
-                i = cursor.index.saturating_add_signed(offset).min(char_len);
-            }
-        } else {
-            return;
-        };
-
-        self.set_cursor(i);
+        ui.push_event(QueuedEvent::new(&element, event, this.message));
     }
 
     pub fn try_select(&mut self, ui: &mut Ui) {
@@ -382,24 +399,6 @@ impl TextInput {
         self.char_at_x(&self.layout.lines[line_idx], cursor_pos.x)
     }
 
-    /// Extends or starts a selection by `offset` chars from the current cursor position.
-    pub fn extend_selection(&mut self, offset: isize) {
-        let cursor_i = self.cursor.as_ref().unwrap().index;
-        let anchor = self.selection.map(|s| s.anchor).unwrap_or(cursor_i);
-        let char_len = self.text.chars().count();
-        let new_range = (cursor_i as isize + offset).clamp(0, char_len as isize) as usize;
-
-        self.selection = if anchor != new_range {
-            Some(Selection {
-                anchor,
-                range: new_range,
-            })
-        } else {
-            None
-        };
-        self.move_cursor(offset);
-    }
-
     /// Extends or starts a selection from the current cursor to `index`.
     pub fn extend_selection_to(&mut self, index: usize) {
         let cursor_i = self.cursor.as_ref().unwrap().index;
@@ -448,21 +447,149 @@ impl TextInput {
         self.layout.lines.len().saturating_sub(1)
     }
 
+    /// Moves the cursor to `target`, extending the selection with `extend`.
+    fn step(&mut self, target: usize, extend: bool) {
+        if extend {
+            self.extend_selection_to(target);
+        } else {
+            self.selection = None;
+            self.set_cursor(target);
+        }
+    }
+
+    /// The selected characters, if any are.
+    fn selected(&self) -> Option<Range<usize>> {
+        self.selection
+            .map(|s| s.range())
+            .filter(|r| r.start != r.end)
+    }
+
+    fn cursor_index(&self) -> usize {
+        self.cursor.as_ref().map_or(0, |c| c.index)
+    }
+
     /// Writes `text` where the cursor is, over the selection if there is one.
     /// One typed character and a whole pasted paragraph are the same edit.
-    fn insert(&mut self, ui: &mut Ui, text: &str) {
-        if let Some(sel) = self.selection.take() {
-            let range = sel.range();
-            self.delete_range(range);
-            self.cursor.as_mut().unwrap().index = range.start;
-        }
+    fn insert(&mut self, ui: &mut Ui, element: UiRef, text: &str) {
+        let at = self.cursor_index();
+        let range = self.selected().unwrap_or(Range { start: at, end: at });
+        let single = text.chars().count() == 1 && range.start == range.end;
+        let kind = if single {
+            EditKind::Type
+        } else {
+            EditKind::Replace
+        };
+        let before_is_space = self.text[..char_to_byte(&self.text, at)]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_whitespace);
+        let word_start = before_is_space && !text.starts_with(char::is_whitespace);
+        self.edit(ui, element, range, text, kind, word_start);
+    }
 
-        let cursor_pos = self.cursor.as_ref().unwrap().index;
-        let idx = char_to_byte(&self.text, cursor_pos);
-        self.text.insert_str(idx, text);
+    /// Deletes the selection, or what `range` gives for the cursor: the one
+    /// edit every deleting key makes.
+    fn erase(
+        &mut self,
+        ui: &mut Ui,
+        element: UiRef,
+        range: impl FnOnce(&Self, usize) -> Range<usize>,
+    ) {
+        let range = match self.selected() {
+            Some(selected) => selected,
+            None => range(self, self.cursor_index()),
+        };
+        if range.start == range.end {
+            return;
+        }
+        let kind = if range.end - range.start == 1 && self.selected().is_none() {
+            EditKind::Erase
+        } else {
+            EditKind::Replace
+        };
+        self.edit(ui, element, range, "", kind, false);
+    }
+
+    /// Replaces the characters in `range` with `text`, as one undoable edit.
+    fn edit(
+        &mut self,
+        ui: &mut Ui,
+        element: UiRef,
+        range: Range<usize>,
+        text: &str,
+        kind: EditKind,
+        word_start: bool,
+    ) {
+        let (text_now, cursor, selection) = (&self.text, &self.cursor, self.selection);
+        self.history
+            .record(kind, word_start, || snapshot(text_now, cursor, selection));
+        let start = char_to_byte(&self.text, range.start);
+        let end = char_to_byte(&self.text, range.end);
+        self.text.replace_range(start..end, text);
+        self.selection = None;
+        self.set_cursor(range.start + text.chars().count());
+        self.changed(ui, element);
+    }
+
+    fn changed(&mut self, ui: &mut Ui, element: UiRef) {
         self.dirty = true;
-        self.move_cursor(text.chars().count() as isize);
         ui.layout_changed();
+        ui.push_event(QueuedEvent::new(&element, UiEvent::TextInput, self.message));
+    }
+
+    fn undo(&mut self, ui: &mut Ui, element: UiRef) {
+        let (text, cursor, selection) = (&self.text, &self.cursor, self.selection);
+        if let Some(previous) = self.history.undo(|| snapshot(text, cursor, selection)) {
+            self.restore(ui, element, previous);
+        }
+    }
+
+    fn redo(&mut self, ui: &mut Ui, element: UiRef) {
+        let (text, cursor, selection) = (&self.text, &self.cursor, self.selection);
+        if let Some(next) = self.history.redo(|| snapshot(text, cursor, selection)) {
+            self.restore(ui, element, next);
+        }
+    }
+
+    fn restore(&mut self, ui: &mut Ui, element: UiRef, state: Snapshot) {
+        self.text = state.text;
+        self.set_cursor(state.cursor);
+        self.selection = state.selection;
+        self.changed(ui, element);
+    }
+
+    /// Scrolls a line that does not wrap so the caret is inside the field,
+    /// which spans `left` to `left + width`. Returns whether it moved.
+    fn reveal_caret(&mut self, left: f32, width: f32) -> bool {
+        if self.layout.white_space.wrap() {
+            return false;
+        }
+        let caret_width = (self.layout.line_height / 12.0).max(1.0);
+        let mut scroll = self.scroll;
+        if let Some(cursor) = &self.cursor {
+            let x = self.caret_pos(cursor.index).x;
+            if x < left {
+                scroll -= left - x;
+            } else if x + caret_width > left + width {
+                scroll += x + caret_width - (left + width);
+            }
+        }
+        // Never past either end of the text.
+        let overflow = self.layout.size.x + caret_width - width;
+        scroll = scroll.clamp(0.0, overflow.max(0.0));
+        let by = scroll - self.scroll;
+        if by == 0.0 {
+            return false;
+        }
+        self.scroll = scroll;
+        self.layout.shift(Vec2::new(-by, 0.0));
+        true
+    }
+
+    fn reveal_caret_in(&mut self, ui: &mut Ui, element: UiRef) {
+        if self.reveal_caret(element.pos.x, element.size.x as f32) {
+            ui.color_changed();
+        }
     }
 
     /// What is selected, or nothing when the selection is empty — an anchor
@@ -491,29 +618,21 @@ impl TextInput {
     fn cut(&mut self, ui: &mut Ui, element: UiRef) {
         if let Some(text) = self.selected_text() {
             crate::clipboard::set_text(text);
-            // With a selection standing, this deletes it and writes nothing in
-            // its place.
-            self.insert(ui, "");
-            ui.set_event(QueuedEvent::new(&element, UiEvent::TextInput, self.message));
+            self.erase(ui, element, |_, at| Range { start: at, end: at });
         }
     }
 
     #[cfg(feature = "clipboard")]
     fn paste(&mut self, ui: &mut Ui, element: UiRef) {
-        if let Some(text) = crate::clipboard::text()
-            && !text.is_empty()
-        {
-            self.insert(ui, &text);
-            ui.set_event(QueuedEvent::new(&element, UiEvent::TextInput, self.message));
+        if let Some(mut text) = crate::clipboard::text() {
+            if !self.multiline {
+                // One line takes the first line of what was copied.
+                text.truncate(text.find('\n').unwrap_or(text.len()));
+            }
+            if !text.is_empty() {
+                self.insert(ui, element, &text);
+            }
         }
-    }
-
-    /// Deletes chars `[start, end)` from `self.text` and sets `dirty`.
-    pub fn delete_range(&mut self, range: Range<usize>) {
-        let byte_start = char_to_byte(&self.text, range.start);
-        let byte_end = char_to_byte(&self.text, range.end);
-        self.text.replace_range(byte_start..byte_end, "");
-        self.dirty = true;
     }
 }
 
@@ -530,7 +649,13 @@ impl Widget for TextInput {
         // A fitted box is slightly shorter than the line, so this can be just below 0.
         offset.y = offset.y.round();
 
+        let left = offset.x;
+        if !self.layout.white_space.wrap() {
+            offset.x -= self.scroll;
+        }
         self.layout.place(self.align, align_size, offset);
+        // The text may have changed under the caret.
+        self.reveal_caret(left, context.element_size.x);
     }
 
     fn build_size(&mut self, _: &mut [UiElement], context: &mut BuildContext) {
@@ -570,46 +695,15 @@ impl Widget for TextInput {
         } else {
             self.color
         };
-        let mat = font.material();
-        let mut batch = resources.batch_data::<MSDFVertex>(mat, info);
-
-        for glyph in &self.layout.glyphs {
-            if glyph.size.x == 0.0 {
-                continue;
-            }
-
-            let px_range =
-                (glyph.size.y / (glyph.uv_end.y - glyph.uv_start.y)) * font.distance_range;
-
-            let to_add = [
-                MSDFVertex {
-                    color,
-                    pos: glyph.pos,
-                    uv_pos: glyph.uv_start,
-                    px_range,
-                },
-                MSDFVertex {
-                    color,
-                    pos: Vec2::new(glyph.pos.x + glyph.size.x, glyph.pos.y),
-                    uv_pos: Vec2::new(glyph.uv_end.x, glyph.uv_start.y),
-                    px_range,
-                },
-                MSDFVertex {
-                    color,
-                    pos: Vec2::new(glyph.pos.x, glyph.pos.y + glyph.size.y),
-                    uv_pos: Vec2::new(glyph.uv_start.x, glyph.uv_end.y),
-                    px_range,
-                },
-                MSDFVertex {
-                    color,
-                    pos: glyph.pos + glyph.size,
-                    uv_pos: glyph.uv_end,
-                    px_range,
-                },
-            ];
-
-            batch.push_rect(&to_add);
+        if !self.layout.white_space.wrap() {
+            let size = Vec2::new(element.size.x as f32, element.size.y as f32);
+            info.clip(element.pos, size);
         }
+        let mat = font.material();
+        let mut batch = resources.ui.batch_data::<MSDFVertex>(mat, info);
+
+        self.layout
+            .push_glyphs(&mut batch, font, Vec2::zero(), |_| color);
 
         let line_height = self.layout.line_height as i16;
 
@@ -617,14 +711,7 @@ impl Widget for TextInput {
         // the text that outlives the click, so the selection has to stay
         // readable on top of it.
         for hl in &self.highlights {
-            self.fill_range(
-                hl.range.clone(),
-                hl.color,
-                element,
-                line_height,
-                resources,
-                info,
-            );
+            self.fill_range(hl.range, hl.color, element, line_height, resources, info);
         }
 
         if let Some(selection) = &self.selection {
@@ -647,7 +734,7 @@ impl Widget for TextInput {
             let posx = caret.x as i16;
             let y = caret.y as i16;
 
-            resources.add(
+            resources.ui.add(
                 MatType::Basic,
                 UiInstance {
                     color: self.color,
@@ -662,22 +749,18 @@ impl Widget for TextInput {
         }
     }
 
-    fn is_ticking(&self) -> bool {
-        self.cursor.is_some() && self.selection.is_none()
-    }
-
-    fn tick(&mut self, _: UiRef, ui: &mut Ui) {
-        if let Some(cursor) = &mut self.cursor {
-            let should_be_on = cursor.start_time.elapsed().as_millis() % 1000 < 500;
-
-            if !cursor.is_on && should_be_on {
-                cursor.is_on = true;
-                ui.color_changed();
-            } else if cursor.is_on && !should_be_on {
-                cursor.is_on = false;
-                ui.color_changed();
-            }
+    /// The caret blink. A cursor move restarts the phase without rescheduling,
+    /// so the next tick can come early; it then only sets the right deadline.
+    fn tick(&mut self, _: UiRef, ui: &mut Ui, now: Instant) -> Option<Instant> {
+        let cursor = self.cursor.as_mut()?;
+        let phase = (now.saturating_duration_since(cursor.start_time).as_millis()
+            / CARET_BLINK.as_millis()) as u32;
+        let should_be_on = phase.is_multiple_of(2);
+        if cursor.is_on != should_be_on {
+            cursor.is_on = should_be_on;
+            ui.color_changed();
         }
+        Some(cursor.start_time + CARET_BLINK * (phase + 1))
     }
 
     fn interaction(&mut self, element: UiRef, ui: &mut Ui, event: UiEvent) -> InputResult {
@@ -688,24 +771,44 @@ impl Widget for TextInput {
                 Self::unfocus(ui, element, StateChange::ClickOutside);
                 return InputResult::None;
             }
-            UiEvent::Press if self.selectable => {
+            // Tab arrived here: the whole text is selected, ready to be typed over.
+            UiEvent::Focus => {
+                if self.cursor.is_none() {
+                    self.begin_editing(ui, element);
+                }
+                self.select_all();
+                ui.color_changed();
+            }
+            UiEvent::Press(MouseButton::Left) if self.selectable => {
                 ui.selection.set_capture(element);
+                self.history.break_run();
                 if self.focus_on_click && self.cursor.is_none() {
                     self.focus(ui, element);
                     self.set_new_cursor();
                     ui.color_changed();
                 }
+                let at = ui.cursor_pos.into_f32();
+                let clicks = self.clicks.click(at, Instant::now());
                 // Shift-clicking extends what is already selected to the click,
                 // so the anchor stays where the selection was started and the
                 // drag that may follow carries on from there.
                 if ui.modifiers.contains(KeyModifiers::Shift) && self.cursor.is_some() {
-                    let target = self.hit_test(ui.cursor_pos.into_f32());
+                    let target = self.hit_test(at);
                     self.extend_selection_to(target);
-                    ui.color_changed();
+                } else if clicks == 2 && self.cursor.is_some() {
+                    let word = word_at(&self.text, self.hit_test(at));
+                    self.set_cursor(word.end);
+                    self.selection = Some(Selection {
+                        anchor: word.start,
+                        range: word.end,
+                    });
+                } else if clicks == 3 && self.cursor.is_some() {
+                    self.select_all();
                 } else {
                     self.selection = None;
                     self.point_cursor(ui);
                 }
+                ui.color_changed();
             }
             UiEvent::Move if ui.selection.is_captured(element) => {
                 self.try_select(ui);
@@ -721,20 +824,41 @@ impl Widget for TextInput {
         if self.selectable {
             ui.cursor_icon = CursorIcon::Text;
         }
+        self.reveal_caret_in(ui, element);
 
         InputResult::New
     }
 
+    /// Returns `None` for keys the field has no use for, such as Tab or an
+    /// application's Ctrl shortcuts, so they reach whoever is next.
     fn key_event(&mut self, element: UiRef, ui: &mut Ui, event: &KeyEvent) -> InputResult {
         if event.state != ElementState::Pressed {
             return InputResult::None;
         }
 
-        if self.multiline
-            && event.logical_key == Key::Named(NamedKey::Enter)
-            && !ui.modifiers.contains(KeyModifiers::Ctrg)
-        {
-            self.insert(ui, "\n");
+        let result = self.key(element, ui, event);
+        if self.cursor.is_some() {
+            self.reveal_caret_in(ui, element);
+        }
+        result
+    }
+
+    fn focusable(&self) -> Focusable {
+        if self.selectable && self.focus_on_click {
+            Focusable::Caret
+        } else {
+            Focusable::No
+        }
+    }
+}
+
+impl TextInput {
+    fn key(&mut self, element: UiRef, ui: &mut Ui, event: &KeyEvent) -> InputResult {
+        let shift = ui.modifiers.contains(KeyModifiers::Shift);
+        let ctrl = ui.modifiers.contains(KeyModifiers::Ctrg);
+
+        if self.multiline && event.logical_key == Key::Named(NamedKey::Enter) && !ctrl {
+            self.insert(ui, element, "\n");
             return InputResult::New;
         }
 
@@ -754,214 +878,136 @@ impl Widget for TextInput {
             }
         }
 
-        let shift = ui.modifiers.contains(KeyModifiers::Shift);
-        let ctrl = ui.modifiers.contains(KeyModifiers::Ctrg);
-
-        // Ctrl shortcuts
-        if ctrl {
-            if let Key::Character(c) = &event.logical_key {
-                match c.as_str() {
-                    "a" | "A" => {
-                        let len = self.char_len();
-                        if len > 0 {
-                            self.selection = Some(Selection {
-                                anchor: 0,
-                                range: len,
-                            });
-                            self.cursor.as_mut().unwrap().index = len;
-                            ui.color_changed();
-                        }
-                        return InputResult::New;
-                    }
-                    #[cfg(feature = "clipboard")]
-                    "c" | "C" => {
-                        self.copy();
-                        return InputResult::New;
-                    }
-                    #[cfg(feature = "clipboard")]
-                    "x" | "X" => {
-                        self.cut(ui, element);
-                        return InputResult::New;
-                    }
-                    #[cfg(feature = "clipboard")]
-                    "v" | "V" => {
-                        self.paste(ui, element);
-                        return InputResult::New;
-                    }
-                    _ => {}
+        if ctrl && let Key::Character(c) = &event.logical_key {
+            match c.as_str() {
+                "a" | "A" => {
+                    self.select_all();
+                    ui.color_changed();
                 }
+                "z" | "Z" if shift => self.redo(ui, element),
+                "z" | "Z" => self.undo(ui, element),
+                "y" | "Y" => self.redo(ui, element),
+                #[cfg(feature = "clipboard")]
+                "c" | "C" => self.copy(),
+                #[cfg(feature = "clipboard")]
+                "x" | "X" => self.cut(ui, element),
+                #[cfg(feature = "clipboard")]
+                "v" | "V" => self.paste(ui, element),
+                _ => return InputResult::None,
             }
-        }
-
-        // The dedicated editing keys, on a keyboard that has them. They are a
-        // key of their own rather than ctrl and a letter, so nothing above sees
-        // them — and nothing below should insert a character for them either.
-        #[cfg(feature = "clipboard")]
-        if let Key::Named(name) = event.logical_key {
-            match name {
-                NamedKey::Copy => {
-                    self.copy();
-                    return InputResult::New;
-                }
-                NamedKey::Cut => {
-                    self.cut(ui, element);
-                    return InputResult::New;
-                }
-                NamedKey::Paste => {
-                    self.paste(ui, element);
-                    return InputResult::New;
-                }
-                _ => (),
-            }
-        }
-
-        ui.set_event(QueuedEvent::new(&element, UiEvent::TextInput, self.message));
-
-        if let Key::Named(name) = event.logical_key {
-            match name {
-                NamedKey::ArrowRight => {
-                    if let Some(sel) = self.selection.take()
-                        && !shift
-                    {
-                        let range = sel.range();
-                        self.set_cursor(range.end);
-                    } else if shift {
-                        self.extend_selection(1);
-                    } else {
-                        self.move_cursor(1);
-                    }
-                    ui.color_changed();
-                }
-                NamedKey::ArrowLeft => {
-                    if let Some(sel) = self.selection.take()
-                        && !shift
-                    {
-                        let range = sel.range();
-                        self.set_cursor(range.start);
-                    } else if shift {
-                        self.extend_selection(-1);
-                    } else {
-                        self.move_cursor(-1);
-                    }
-                    ui.color_changed();
-                }
-                NamedKey::ArrowUp | NamedKey::ArrowDown => {
-                    let up = name == NamedKey::ArrowUp;
-                    let cursor_i = self.cursor.as_ref().unwrap().index;
-                    let line_idx = self.cursor_line_idx(cursor_i);
-                    let goal = match self.goal_x {
-                        Some(x) => x,
-                        None => match self.layout.lines.get(line_idx) {
-                            Some(line) => self.caret_x(line, cursor_i),
-                            None => 0.0,
-                        },
-                    };
-
-                    // Off either end of the text the cursor goes to that end,
-                    // which is what a single-line field does with up and down.
-                    let target = if up {
-                        match line_idx.checked_sub(1) {
-                            Some(above) => self.char_at_x(&self.layout.lines[above], goal),
-                            None => 0,
-                        }
-                    } else {
-                        match self.layout.lines.get(line_idx + 1) {
-                            Some(below) => self.char_at_x(below, goal),
-                            None => self.char_len(),
-                        }
-                    };
-
-                    if shift {
-                        self.extend_selection_to(target);
-                    } else {
-                        self.selection = None;
-                        self.set_cursor(target);
-                    }
-                    self.goal_x = Some(goal);
-                    ui.color_changed();
-                    return InputResult::New;
-                }
-                NamedKey::Home => {
-                    let cursor_i = self.cursor.as_ref().unwrap().index;
-                    let target = self.line_start_for(cursor_i);
-                    if shift {
-                        self.extend_selection_to(target);
-                    } else {
-                        self.selection = None;
-                        self.set_cursor(target);
-                    }
-                    ui.color_changed();
-                    return InputResult::New;
-                }
-                NamedKey::End => {
-                    let cursor_i = self.cursor.as_ref().unwrap().index;
-                    let target = self.line_end_for(cursor_i);
-                    if shift {
-                        self.extend_selection_to(target);
-                    } else {
-                        self.selection = None;
-                        self.set_cursor(target);
-                    }
-                    ui.color_changed();
-                    return InputResult::New;
-                }
-                NamedKey::Backspace => {
-                    if let Some(sel) = self.selection.take() {
-                        let range = sel.range();
-                        if range.start != range.end {
-                            self.delete_range(range);
-                            self.set_cursor(range.start);
-                            ui.layout_changed();
-                            return InputResult::New;
-                        }
-                    }
-                    let cursor_pos = self.cursor.as_ref().unwrap().index;
-                    if cursor_pos != 0 {
-                        self.delete_range(Range {
-                            start: cursor_pos - 1,
-                            end: cursor_pos,
-                        });
-                        self.move_cursor(-1);
-                        ui.layout_changed();
-                        return InputResult::New;
-                    }
-                    return InputResult::None;
-                }
-                NamedKey::Delete => {
-                    if let Some(sel) = self.selection.take() {
-                        let range = sel.range();
-                        if range.start != range.end {
-                            self.delete_range(range);
-                            self.set_cursor(range.start);
-                            ui.layout_changed();
-                            return InputResult::New;
-                        }
-                    }
-                    let cursor_pos = self.cursor.as_ref().unwrap().index;
-                    let text_len = self.text.len();
-                    if text_len != 0 && cursor_pos < text_len {
-                        self.delete_range(Range {
-                            start: cursor_pos,
-                            end: cursor_pos + 1,
-                        });
-                        ui.layout_changed();
-                        return InputResult::New;
-                    }
-                    return InputResult::None;
-                }
-                _ => (),
-            }
-        }
-
-        if let Some(text) = &event.text
-            && !text.is_empty()
-            && !ctrl
-        {
-            self.insert(ui, text);
             return InputResult::New;
         }
 
+        let Key::Named(name) = event.logical_key else {
+            return self.type_text(ui, element, event, ctrl);
+        };
+        let cursor = self.cursor_index();
+        match name {
+            // The dedicated editing keys, on a keyboard that has them.
+            #[cfg(feature = "clipboard")]
+            NamedKey::Copy => self.copy(),
+            #[cfg(feature = "clipboard")]
+            NamedKey::Cut => self.cut(ui, element),
+            #[cfg(feature = "clipboard")]
+            NamedKey::Paste => self.paste(ui, element),
+            NamedKey::ArrowLeft | NamedKey::ArrowRight => {
+                let right = name == NamedKey::ArrowRight;
+                self.history.break_run();
+                match self.selected() {
+                    // An arrow steps out of a selection to its side.
+                    Some(range) if !shift && !ctrl => {
+                        self.step(if right { range.end } else { range.start }, false);
+                    }
+                    _ => {
+                        let target = match (right, ctrl) {
+                            (true, true) => word_right(&self.text, cursor),
+                            (false, true) => word_left(&self.text, cursor),
+                            (true, false) => (cursor + 1).min(self.char_len()),
+                            (false, false) => cursor.saturating_sub(1),
+                        };
+                        self.step(target, shift);
+                    }
+                }
+                ui.color_changed();
+            }
+            NamedKey::ArrowUp | NamedKey::ArrowDown => {
+                let up = name == NamedKey::ArrowUp;
+                self.history.break_run();
+                let line_idx = self.cursor_line_idx(cursor);
+                let goal = match self.goal_x {
+                    Some(x) => x,
+                    None => match self.layout.lines.get(line_idx) {
+                        Some(line) => self.caret_x(line, cursor),
+                        None => 0.0,
+                    },
+                };
+
+                // Off either end of the text the cursor goes to that end,
+                // which is what a single-line field does with up and down.
+                let target = if up {
+                    match line_idx.checked_sub(1) {
+                        Some(above) => self.char_at_x(&self.layout.lines[above], goal),
+                        None => 0,
+                    }
+                } else {
+                    match self.layout.lines.get(line_idx + 1) {
+                        Some(below) => self.char_at_x(below, goal),
+                        None => self.char_len(),
+                    }
+                };
+
+                self.step(target, shift);
+                self.goal_x = Some(goal);
+                ui.color_changed();
+            }
+            NamedKey::Home | NamedKey::End => {
+                self.history.break_run();
+                let target = match (name == NamedKey::Home, ctrl) {
+                    (true, true) => 0,
+                    (false, true) => self.char_len(),
+                    (true, false) => self.line_start_for(cursor),
+                    (false, false) => self.line_end_for(cursor),
+                };
+                self.step(target, shift);
+                ui.color_changed();
+            }
+            NamedKey::Backspace => self.erase(ui, element, |this, at| {
+                let start = if ctrl {
+                    word_left(&this.text, at)
+                } else {
+                    at.saturating_sub(1)
+                };
+                Range { start, end: at }
+            }),
+            NamedKey::Delete => self.erase(ui, element, |this, at| {
+                let end = if ctrl {
+                    word_right(&this.text, at)
+                } else {
+                    (at + 1).min(this.char_len())
+                };
+                Range { start: at, end }
+            }),
+            NamedKey::Tab => return InputResult::None,
+            _ => return self.type_text(ui, element, event, ctrl),
+        }
         InputResult::New
+    }
+
+    /// The text a key writes, such as a letter or a space.
+    fn type_text(
+        &mut self,
+        ui: &mut Ui,
+        element: UiRef,
+        event: &KeyEvent,
+        ctrl: bool,
+    ) -> InputResult {
+        match &event.text {
+            Some(text) if !text.is_empty() && !ctrl && !text.chars().any(char::is_control) => {
+                self.insert(ui, element, text);
+                InputResult::New
+            }
+            _ => InputResult::None,
+        }
     }
 }
 
@@ -984,6 +1030,9 @@ impl Default for TextInput {
             selection: None,
             goal_x: None,
             highlights: Vec::new(),
+            history: History::default(),
+            clicks: ClickCounter::default(),
+            scroll: 0.0,
 
             message: 0,
             on_input: Some(default_on_input),
@@ -1010,6 +1059,14 @@ pub struct InputCursor {
     pub is_on: bool,
 }
 
+fn snapshot(text: &str, cursor: &Option<InputCursor>, selection: Option<Selection>) -> Snapshot {
+    Snapshot {
+        text: text.to_string(),
+        cursor: cursor.as_ref().map_or(0, |c| c.index),
+        selection,
+    }
+}
+
 fn char_to_byte(s: &str, char_idx: usize) -> usize {
     s.char_indices()
         .nth(char_idx)
@@ -1025,7 +1082,7 @@ fn default_on_input(ctx: &mut TextInputContext) {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Selection {
     pub range: usize,
     pub anchor: usize,

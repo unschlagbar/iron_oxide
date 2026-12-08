@@ -14,6 +14,33 @@ use winit::{
     window::Window,
 };
 
+/// Which kind of GPU wins when several can present. `IRON_OXIDE_GPU=discrete`
+/// or `=integrated` overrides it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GpuPreference {
+    /// On a hybrid machine usually the one the compositor imports buffers from,
+    /// so presenting off it needs no cross-device copy.
+    Integrated,
+    Discrete,
+}
+
+pub struct DeviceConfig<'a> {
+    pub gpu: GpuPreference,
+    /// Device extensions beyond the swapchain. A GPU without all of them is skipped.
+    pub extensions: &'a [&'a CStr],
+    pub features: vk::PhysicalDeviceFeatures,
+}
+
+impl Default for DeviceConfig<'_> {
+    fn default() -> Self {
+        Self {
+            gpu: GpuPreference::Integrated,
+            extensions: &[],
+            features: vk::PhysicalDeviceFeatures::default(),
+        }
+    }
+}
+
 pub struct VkBase {
     pub instance: vk::Instance,
 
@@ -30,7 +57,12 @@ pub struct VkBase {
 }
 
 impl VkBase {
-    pub fn create(api_version: u32, app_name: &CStr, window: &Window) -> (Self, vk::SurfaceKHR) {
+    pub fn create(
+        api_version: u32,
+        app_name: &CStr,
+        window: &Window,
+        config: &DeviceConfig,
+    ) -> (Self, vk::SurfaceKHR) {
         let display_handle = window.display_handle().unwrap().as_raw();
         let window_handle = window.window_handle().unwrap().as_raw();
 
@@ -56,13 +88,14 @@ impl VkBase {
         let surface = create_surface(&instance, display_handle, window_handle).unwrap();
 
         let (physical_device, graphics_family, present_family) =
-            select_physical_device(&instance, surface);
+            select_physical_device(&instance, surface, config);
 
         let device = Self::create_logical_device(
             &instance,
             physical_device,
             graphics_family,
             present_family,
+            config,
         );
 
         let graphics_queue = unsafe { device.get_device_queue(graphics_family, 0) };
@@ -159,8 +192,13 @@ impl VkBase {
         physical_device: vk::PhysicalDevice,
         graphics_family: u32,
         present_family: u32,
+        config: &DeviceConfig,
     ) -> vk::Device {
-        let extensions: &[&CStr] = &[khr::swapchain::NAME];
+        let extensions: Vec<*const c_char> = [khr::swapchain::NAME]
+            .iter()
+            .chain(config.extensions)
+            .map(|name| name.as_ptr())
+            .collect();
 
         let queue_create_infos: &[_] = if graphics_family == present_family {
             &[vk::DeviceQueueCreateInfo {
@@ -187,8 +225,9 @@ impl VkBase {
         };
 
         let create_info = vk::DeviceCreateInfo {
-            enabled_extension_names: extensions.as_ptr().cast(),
+            enabled_extension_names: extensions.as_ptr(),
             enabled_extension_count: extensions.len() as u32,
+            enabled_features: &config.features,
             queue_create_info_count: queue_create_infos.len() as u32,
             queue_create_infos: queue_create_infos.as_ptr(),
             ..Default::default()
@@ -213,18 +252,23 @@ impl VkBase {
 fn select_physical_device(
     instance: &vk::Instance,
     surface: vk::SurfaceKHR,
+    config: &DeviceConfig,
 ) -> (vk::PhysicalDevice, u32, u32) {
     let devices = unsafe { instance.enumerate_physical_devices() }
         .expect("Bro how do you see this without a GPU?");
 
-    // The integrated gpu is preferred: on a hybrid machine it is usually the one
-    // the compositor imports buffers from, so presenting off it needs no
-    // cross-device copy. `IRON_OXIDE_GPU=discrete` flips that.
-    let prefer_discrete = std::env::var_os("IRON_OXIDE_GPU").is_some_and(|v| v == "discrete");
+    let prefer_discrete = match std::env::var("IRON_OXIDE_GPU").as_deref() {
+        Ok("discrete") => true,
+        Ok("integrated") => false,
+        _ => config.gpu == GpuPreference::Discrete,
+    };
 
     let mut candidates: Vec<_> = devices
         .into_iter()
         .filter_map(|device| {
+            if !supports_extensions(device, config.extensions) {
+                return None;
+            }
             let (gf, pf) = find_queue_families(device, surface)?;
             let props = device.get_properties();
             let score = match props.device_type {
@@ -244,6 +288,17 @@ fn select_physical_device(
         .first()
         .map(|&(pd, gf, pf, _)| (pd, gf, pf))
         .expect("No suitable GPU!")
+}
+
+fn supports_extensions(device: vk::PhysicalDevice, wanted: &[&CStr]) -> bool {
+    let available = device
+        .enumerate_device_extension_properties(None)
+        .unwrap_or_default();
+    wanted.iter().all(|&name| {
+        available
+            .iter()
+            .any(|ext| unsafe { CStr::from_ptr(ext.extension_name.as_ptr()) } == name)
+    })
 }
 
 fn find_queue_families(

@@ -2,8 +2,9 @@ use std::{ops::Range, rc::Rc};
 
 use crate::ui::Align;
 use crate::{
+    graphics::{Batch, formats::RGBA},
     primitives::Vec2,
-    ui::{BuildContext, Font, font::RawGlyph},
+    ui::{BuildContext, Font, FontSize, font::RawGlyph, materials::MSDFVertex},
 };
 
 pub enum TextDirtyFlags {
@@ -81,11 +82,14 @@ pub enum OverflowWrap {
 
 pub struct TextLayout {
     pub font: Option<Rc<Font>>,
-    pub font_size: f32,
+    pub font_size: FontSize,
     pub line_spacing: f32,
     pub overflow: TextOverflow,
     pub overflow_wrap: OverflowWrap,
     pub white_space: WhiteSpace,
+    /// Gives every digit the same advance, so a changing number keeps its
+    /// width and its digits stay in place.
+    pub tabular_digits: bool,
 
     pub lines: Vec<TextLine>,
     pub glyphs: Vec<Glyph>,
@@ -106,6 +110,9 @@ pub struct TextLayout {
     /// NaN until the first build, which is what makes that first one happen.
     pub built_width: f32,
     pub built_len: usize,
+    /// The size in physical pixels the glyphs were laid out at: `font_size`
+    /// resolved and scaled, so a theme or scale change rebuilds the text.
+    pub built_font_size: f32,
     /// Where the glyphs were last moved to, and the space that placed them.
     /// Glyph positions are absolute — drawing, hit testing and the selection
     /// rects all read them straight — so an element that moves has to move its
@@ -119,11 +126,34 @@ impl TextLayout {
     /// text is compared by length, not content: every path that edits a text
     /// marks its widget dirty, and this is the second half of that check.
     pub fn is_current(&self, text: &str, ctx: &BuildContext) -> bool {
-        self.built_width == ctx.available_space.x && self.built_len == text.len()
+        self.built_width == ctx.available_space.x
+            && self.built_len == text.len()
+            && self.built_font_size == self.font_size.resolve(&ctx.theme.metrics) * ctx.scale_factor
     }
 
     pub fn build(&mut self, text: &str, ctx: &mut BuildContext) {
-        let container_size = ctx.available_space;
+        let font_size = self.font_size.resolve(&ctx.theme.metrics);
+        self.build_with(
+            text,
+            ctx.font,
+            font_size,
+            ctx.scale_factor,
+            ctx.available_space,
+        );
+    }
+
+    /// Lays out `text` at `font_size`, in logical pixels, within `space`, in
+    /// physical pixels, outside a ui tree.
+    pub fn build_with(
+        &mut self,
+        text: &str,
+        font: &Font,
+        font_size: f32,
+        scale_factor: f32,
+        space: Vec2<f32>,
+    ) {
+        self.built_font_size = font_size * scale_factor;
+        let container_size = space;
         self.built_width = container_size.x;
         self.built_len = text.len();
         // Fresh glyphs are positioned relative to the run itself.
@@ -133,12 +163,11 @@ impl TextLayout {
         self.glyphs.reserve(text.len());
         self.lines.clear();
 
-        let font = if let Some(font) = &self.font {
-            font
-        } else {
-            ctx.font
+        let font = match &self.font {
+            Some(own) => own,
+            None => font,
         };
-        let font_size = self.font_size * ctx.scale_factor;
+        let font_size = font_size * scale_factor;
         let line_height = font.line_height * self.line_spacing * font_size;
         self.line_height = line_height;
 
@@ -151,6 +180,7 @@ impl TextLayout {
         // Where the pen stood after the break character, so a wrapped run can be
         // moved without reconstructing it from glyph bounds.
         let mut split_x = 0.0;
+        let tabular = self.tabular_digits;
         let mut line = self.lines.push_mut(TextLine::default());
         // The line ends in an ellipsis; the rest of it is not laid out.
         let mut cut = false;
@@ -192,8 +222,8 @@ impl TextLayout {
 
             // Handle normal text flow
             let glyph = font.get_glyph(char);
-            let kern = prev.map_or(0.0, |prev| font.kerning(prev, char)) * font_size;
-            let advance = glyph.advance * font_size + kern;
+            let (kern, advance) = spacing(tabular, font, prev, char);
+            let (kern, advance) = (kern * font_size, advance * font_size);
             let mut next_width = cursor.x + advance;
 
             let would_overflow = next_width > container_size.x;
@@ -290,10 +320,9 @@ impl TextLayout {
                         if pen <= room && !last.char.is_whitespace() {
                             break;
                         }
-                        let kern = match line.end - 1 > line.start {
-                            true => font.kerning(self.glyphs[line.end - 2].char, last.char),
-                            false => 0.0,
-                        };
+                        let prev =
+                            (line.end - 1 > line.start).then(|| self.glyphs[line.end - 2].char);
+                        let (kern, _) = spacing(tabular, font, prev, last.char);
                         pen = last.pos.x - (font.get_glyph(last.char).left + kern) * font_size;
                         self.glyphs.pop();
                         line.end -= 1;
@@ -373,8 +402,59 @@ impl TextLayout {
         }
     }
 
+    /// Adds the laid-out glyphs, moved by `offset`, as MSDF quads.
+    pub fn push_glyphs(
+        &self,
+        batch: &mut Batch,
+        font: &Font,
+        offset: Vec2<f32>,
+        mut color: impl FnMut(&Glyph) -> RGBA,
+    ) {
+        for glyph in &self.glyphs {
+            if glyph.size.x == 0.0 {
+                continue;
+            }
+            let color = color(glyph);
+            let px_range =
+                (glyph.size.y / (glyph.uv_end.y - glyph.uv_start.y)) * font.distance_range;
+            let pos = glyph.pos + offset;
+            let vertex = |pos: Vec2<f32>, uv_pos: Vec2<f32>| MSDFVertex {
+                color,
+                pos,
+                uv_pos,
+                px_range,
+            };
+            batch.push_rect(&[
+                vertex(pos, glyph.uv_start),
+                vertex(
+                    Vec2::new(pos.x + glyph.size.x, pos.y),
+                    Vec2::new(glyph.uv_end.x, glyph.uv_start.y),
+                ),
+                vertex(
+                    Vec2::new(pos.x, pos.y + glyph.size.y),
+                    Vec2::new(glyph.uv_start.x, glyph.uv_end.y),
+                ),
+                vertex(pos + glyph.size, glyph.uv_end),
+            ]);
+        }
+    }
+
     pub fn font<'a>(&'a self, font: &'a Font) -> &'a Font {
         self.font.as_ref().map_or(font, |f| f)
+    }
+}
+
+/// Where `char`'s glyph sits after the pen and how far it moves the pen, in
+/// em, after `prev`. Tabular digits all take the widest digit's advance,
+/// centred in it.
+fn spacing(tabular: bool, font: &Font, prev: Option<char>, char: char) -> (f32, f32) {
+    let glyph = font.get_glyph(char);
+    if tabular && char.is_ascii_digit() {
+        let cell = font.digit_advance;
+        ((cell - glyph.advance) * 0.5, cell)
+    } else {
+        let kern = prev.map_or(0.0, |prev| font.kerning(prev, char));
+        (kern, glyph.advance + kern)
     }
 }
 
@@ -382,17 +462,19 @@ impl Default for TextLayout {
     fn default() -> Self {
         Self {
             font: None,
-            font_size: 16.0,
+            font_size: FontSize::default(),
             line_spacing: 1.0,
             overflow: TextOverflow::default(),
             overflow_wrap: OverflowWrap::default(),
             white_space: WhiteSpace::default(),
+            tabular_digits: false,
             lines: Vec::default(),
             glyphs: Vec::default(),
             size: Vec2::default(),
             line_height: 0.0,
             built_width: f32::NAN,
             built_len: 0,
+            built_font_size: f32::NAN,
             applied: None,
         }
     }

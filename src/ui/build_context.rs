@@ -3,7 +3,7 @@ use crate::{
     ui::{FlexAxis, units::FlexAlign},
 };
 
-use super::Font;
+use super::{Font, Theme};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum BuildPass {
@@ -51,10 +51,16 @@ pub struct BuildContext<'a> {
     pub pass: BuildPass,
 
     pub font: &'a Font,
+    pub theme: &'a Theme,
 }
 
 impl<'a> BuildContext<'a> {
-    pub fn default(font: &'a Font, parent_size: Vec2<f32>, scale_factor: f32) -> Self {
+    pub fn default(
+        font: &'a Font,
+        theme: &'a Theme,
+        parent_size: Vec2<f32>,
+        scale_factor: f32,
+    ) -> Self {
         Self {
             scale_factor,
 
@@ -78,6 +84,7 @@ impl<'a> BuildContext<'a> {
             is_fill: false,
             pass: BuildPass::First,
             font,
+            theme,
         }
     }
 
@@ -113,6 +120,7 @@ impl<'a> BuildContext<'a> {
             pass: BuildPass::First,
 
             font: self.font,
+            theme: self.theme,
         }
     }
 

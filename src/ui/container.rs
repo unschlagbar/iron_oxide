@@ -4,7 +4,8 @@ use crate::{
     primitives::Vec2,
     ui::{
         DrawInfo, FlexAxis, Shadow, UiRef,
-        materials::{MatType, ShadowInstance, UiInstance},
+        materials::{MatType, UiInstance},
+        style::border_px,
         units::FlexAlign,
         widget::Widget,
     },
@@ -96,30 +97,57 @@ impl Widget for Container {
     }
 
     fn draw_data(&mut self, element: UiRef, resources: &mut Resources, info: &mut DrawInfo) {
-        let corner = self.corner[0].px_16(element.size, info.scale_factor);
+        draw_box(
+            element,
+            resources,
+            info,
+            BoxStyle {
+                color: self.color,
+                border_color: self.border_color,
+                border: self.border,
+                corner: self.corner[0],
+                shadow: &self.shadow,
+            },
+        );
+    }
+}
 
-        if self.shadow.color != RGBA::ZERO {
-            let to_add = ShadowInstance {
-                color: self.shadow.color,
-                pos: element.pos.into_i16() + self.shadow.offset,
-                size: element.size,
-                blur: self.shadow.blur,
-                corner,
-            };
-            resources.add(MatType::Shadow, to_add, info);
-        }
+/// What [`draw_box`] draws. `border` is in logical pixels.
+pub(crate) struct BoxStyle<'a> {
+    pub color: RGBA,
+    pub border_color: RGBA,
+    pub border: [u8; 4],
+    pub corner: UiUnit,
+    pub shadow: &'a Shadow,
+}
 
-        let to_add = UiInstance {
-            color: info.fill(self.color, self.shadow.color != RGBA::ZERO),
-            border_color: self.border_color,
-            border: self.border,
-            pos: element.pos.into_i16(),
-            size: element.size,
-            corner,
-        };
-        if to_add.shows() {
-            resources.add(MatType::Basic, to_add, info);
-        }
+/// Draws a box over the element: its shadow, then its fill and border.
+pub(crate) fn draw_box(
+    element: UiRef,
+    resources: &mut Resources,
+    info: &mut DrawInfo,
+    style: BoxStyle,
+) {
+    let scale = info.scale_factor;
+    let corner = style.corner.px_16(element.size, scale);
+    let shadowed = style.shadow.color != RGBA::ZERO;
+    if shadowed {
+        let shadow = style
+            .shadow
+            .instance(element.pos.into_i16(), element.size, corner, scale);
+        resources.ui.add(MatType::Shadow, shadow, info);
+    }
+
+    let body = UiInstance {
+        color: info.fill(style.color, shadowed),
+        border_color: style.border_color,
+        border: border_px(style.border, scale),
+        pos: element.pos.into_i16(),
+        size: element.size,
+        corner,
+    };
+    if body.shows() {
+        resources.ui.add(MatType::Basic, body, info);
     }
 }
 

@@ -44,6 +44,18 @@ impl Text {
         self.dirty = true;
     }
 
+    /// Replaces the text in the buffer it already has. Returns whether it
+    /// changed, which needs a relayout.
+    pub fn set_text(&mut self, text: &str) -> bool {
+        if self.text == text {
+            return false;
+        }
+        self.text.clear();
+        self.text.push_str(text);
+        self.dirty = true;
+        true
+    }
+
     pub fn push_text(&mut self, text: &str) {
         self.text += text;
         self.dirty = true;
@@ -94,56 +106,22 @@ impl Widget for Text {
         let font = self.layout.font(info.font);
         let mat = font.material();
 
-        let mut batch = resources.batch_data::<MSDFVertex>(mat, info);
+        let mut batch = resources.ui.batch_data::<MSDFVertex>(mat, info);
 
         // Walked in step with the glyphs rather than searched per glyph: both
         // are in character order, so the colour of the next glyph is never
         // further than one entry away.
         let mut run = 0;
         let mut color = self.color;
-
-        for glyph in &self.layout.glyphs {
-            while run < self.runs.len() && self.runs[run].0 <= glyph.index as usize {
-                color = self.runs[run].1;
-                run += 1;
-            }
-
-            if glyph.size.x == 0.0 {
-                continue;
-            }
-
-            let px_range =
-                (glyph.size.y / (glyph.uv_end.y - glyph.uv_start.y)) * font.distance_range;
-
-            let to_add = [
-                MSDFVertex {
-                    color,
-                    pos: glyph.pos,
-                    uv_pos: glyph.uv_start,
-                    px_range,
-                },
-                MSDFVertex {
-                    color,
-                    pos: Vec2::new(glyph.pos.x + glyph.size.x, glyph.pos.y),
-                    uv_pos: Vec2::new(glyph.uv_end.x, glyph.uv_start.y),
-                    px_range,
-                },
-                MSDFVertex {
-                    color,
-                    pos: Vec2::new(glyph.pos.x, glyph.pos.y + glyph.size.y),
-                    uv_pos: Vec2::new(glyph.uv_start.x, glyph.uv_end.y),
-                    px_range,
-                },
-                MSDFVertex {
-                    color,
-                    pos: Vec2::new(glyph.pos.x + glyph.size.x, glyph.pos.y + glyph.size.y),
-                    uv_pos: glyph.uv_end,
-                    px_range,
-                },
-            ];
-
-            batch.push_rect(&to_add);
-        }
+        let runs = &self.runs;
+        self.layout
+            .push_glyphs(&mut batch, font, Vec2::zero(), |glyph| {
+                while run < runs.len() && runs[run].0 <= glyph.index as usize {
+                    color = runs[run].1;
+                    run += 1;
+                }
+                color
+            });
     }
 }
 

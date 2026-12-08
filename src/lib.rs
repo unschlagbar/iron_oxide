@@ -8,6 +8,7 @@ pub mod primitives;
 pub mod rand;
 pub mod security;
 pub mod serial;
+pub mod shader_build;
 #[cfg(feature = "storage")]
 pub mod storage;
 
@@ -15,3 +16,6 @@ pub mod storage;
 pub mod graphics;
 #[cfg(feature = "vulkan")]
 pub mod ui;
+
+#[cfg(all(test, feature = "vulkan"))]
+mod tests;

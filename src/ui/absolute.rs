@@ -4,8 +4,8 @@ use crate::{
     primitives::Vec2,
     ui::{
         FlexAlign, FlexAxis, UiRef,
+        container::{BoxStyle, draw_box},
         element::DrawInfo,
-        materials::{MatType, ShadowInstance, UiInstance},
         style::Shadow,
         widget::Widget,
     },
@@ -85,32 +85,20 @@ impl Widget for Absolute {
     }
 
     fn draw_data(&mut self, element: UiRef, resources: &mut Resources, info: &mut DrawInfo) {
-        let corner = self.corner[0].px_16(element.size, info.scale_factor);
-
-        if self.shadow.color != RGBA::ZERO {
-            let to_add = ShadowInstance {
-                color: self.shadow.color,
-                pos: element.pos.into_i16() + self.shadow.offset,
-                size: element.size,
-                blur: self.shadow.blur,
-                corner,
-            };
-            resources.add(MatType::Shadow, to_add, info);
-        }
-
         // Floats over unrelated content, so it always draws its own fill.
         info.bg = RGBA::ZERO;
-        let to_add = UiInstance {
-            color: info.fill(self.color, true),
-            border_color: self.border_color,
-            border: self.border,
-            pos: element.pos.into_i16(),
-            size: element.size,
-            corner,
-        };
-        if to_add.shows() {
-            resources.add(MatType::Basic, to_add, info);
-        }
+        draw_box(
+            element,
+            resources,
+            info,
+            BoxStyle {
+                color: self.color,
+                border_color: self.border_color,
+                border: self.border,
+                corner: self.corner[0],
+                shadow: &self.shadow,
+            },
+        );
     }
 }
 

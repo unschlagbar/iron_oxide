@@ -66,7 +66,7 @@ impl Widget for Canvas {
             },
         };
 
-        resources.mark(self.id, area, info);
+        resources.ui.mark(self.id, area, info);
     }
 }
 

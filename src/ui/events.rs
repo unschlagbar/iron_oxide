@@ -1,67 +1,80 @@
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase};
+use std::time::Instant;
+
+use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 
 use crate::ui::{UiElement, UiRef};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UiEvent {
-    Press,
-    Release,
-    TouchRelease,
-    RightPress,
-    RightRelease,
+    /// Touch arrives as the left button.
+    Press(MouseButton),
+    Release(MouseButton),
     Move,
+    /// Raw pointer motion in device units, sent to the captured element while
+    /// the application holds a pointer lock; see [`Ui::request_pointer_lock`].
+    ///
+    /// [`Ui::request_pointer_lock`]: crate::ui::Ui::request_pointer_lock
+    Motion(f64, f64),
     Scroll(MouseScrollDelta),
-    Tick,
     HoverEnd,
+    /// The captured element loses the pointer without a release, e.g. when
+    /// the window loses focus; see [`Ui::cancel_capture`].
+    ///
+    /// [`Ui::cancel_capture`]: crate::ui::Ui::cancel_capture
+    CaptureLost,
+    /// The element loses the keyboard focus.
     End,
+    /// The element got the keyboard focus from Tab.
+    Focus,
     Submit,
     UnFocus,
     TextInput,
+    Value(ValueChange),
+    /// A checkbox or switch was set.
+    Toggle(bool),
+    /// An option of a segmented control or dropdown was chosen, by index.
+    Choice(usize),
+    /// A menu item was chosen, by its id.
+    Menu(u16),
+}
+
+/// A value being changed by dragging or typing. Every `Begin` is followed by
+/// `Preview`s and then exactly one `Commit` or `Cancel`, so the application
+/// can show the change live and record it once.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ValueChange {
+    /// The value before the change.
+    Begin(f64),
+    Preview(f64),
+    Commit(f64),
+    /// The value from `Begin`, restored.
+    Cancel(f64),
 }
 
 impl UiEvent {
-    pub fn is_release(&self) -> bool {
-        matches!(self, Self::Release | Self::TouchRelease)
+    pub const fn is_primary_press(&self) -> bool {
+        matches!(self, Self::Press(MouseButton::Left))
     }
-}
 
-impl From<TouchPhase> for UiEvent {
-    fn from(value: TouchPhase) -> Self {
-        match value {
-            TouchPhase::Started => Self::Press,
-            TouchPhase::Moved => Self::Move,
-            TouchPhase::Ended | TouchPhase::Cancelled => Self::Release,
-        }
+    /// The left button ending a capture.
+    pub const fn is_primary_release(&self) -> bool {
+        matches!(self, Self::Release(MouseButton::Left))
     }
 }
 
 impl From<(ElementState, MouseButton)> for UiEvent {
-    fn from(value: (ElementState, MouseButton)) -> Self {
-        match value {
-            (ElementState::Pressed, MouseButton::Right) => Self::RightPress,
-            (ElementState::Released, MouseButton::Right) => Self::RightRelease,
-            (ElementState::Pressed, _) => Self::Press,
-            (ElementState::Released, _) => Self::Release,
+    fn from((state, button): (ElementState, MouseButton)) -> Self {
+        match state {
+            ElementState::Pressed => Self::Press(button),
+            ElementState::Released => Self::Release(button),
         }
     }
 }
 
 #[derive(Debug)]
-pub struct TickEvent {
-    pub element_id: usize,
-    pub done: bool,
+pub struct Timer {
     pub element: UiRef,
-}
-
-impl TickEvent {
-    pub fn new(element: UiRef) -> Self {
-        let element_id = element.id;
-        Self {
-            element_id,
-            done: false,
-            element,
-        }
-    }
+    pub at: Instant,
 }
 
 #[derive(Debug)]
@@ -81,47 +94,6 @@ impl QueuedEvent {
             element_name: element.name,
             event,
             message,
-        }
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct QueuedEventHandler {
-    event1: Option<QueuedEvent>,
-    event2: Option<QueuedEvent>,
-    first: u8,
-}
-
-impl QueuedEventHandler {
-    pub fn set(&mut self, event: QueuedEvent) {
-        let count = self.event1.is_some() as u8 + self.event2.is_some() as u8;
-
-        if count == 0 {
-            self.event1 = Some(event);
-            self.first = 0;
-        } else if count == 1 {
-            if self.event1.is_none() {
-                self.event1 = Some(event);
-                self.first = 1;
-            } else {
-                self.event2 = Some(event);
-                self.first = 0;
-            }
-        } else if self.first == 0 {
-            self.first = 1;
-            self.event1 = Some(event);
-        } else {
-            self.first = 0;
-            self.event2 = Some(event);
-        }
-    }
-
-    pub fn get(&mut self) -> Option<QueuedEvent> {
-        if self.first == 0 {
-            self.first = 1;
-            self.event1.take().or_else(|| self.event2.take())
-        } else {
-            self.event2.take().or_else(|| self.event1.take())
         }
     }
 }

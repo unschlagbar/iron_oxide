@@ -1,0 +1,211 @@
+use pyronyx::vk::Rect2D;
+
+use crate::{
+    graphics::{DrawList, Resources, VkBase, formats::RGBA},
+    primitives::Vec2,
+    ui::{
+        DrawInfo, FontSize, Layer, Ui,
+        materials::{LineInstance, MSDFVertex, MatType},
+        text_layout::TextLayout,
+    },
+};
+
+/// How far an arc's chords may stray from the circle, in pixels.
+const ARC_TOLERANCE: f32 = 0.25;
+/// Half the width of an arrow head relative to its length.
+const ARROW_SPREAD: f32 = 0.5;
+
+/// Screen-space drawing the application rebuilds every frame, for content
+/// anchored in its own space, such as labels on a 3D model. It fills
+/// `Resources::overlay`, which is drawn above the ui's base layer and below
+/// its popups, so moving that content never dirties the ui tree.
+pub struct Overlay<'a> {
+    resources: &'a mut Resources,
+    info: DrawInfo<'a>,
+}
+
+impl Ui {
+    /// Starts the frame's overlay, replacing the last one. Everything drawn
+    /// through it is clipped to `clip`.
+    pub fn overlay<'a>(&'a self, resources: &'a mut Resources, clip: Rect2D) -> Overlay<'a> {
+        resources.overlay.clear();
+        Overlay {
+            resources,
+            info: DrawInfo {
+                clip: Some(clip),
+                scale_factor: self.scale_factor,
+                z_index: Layer::Overlay.root_z(),
+                z_start: 0,
+                z_end: i16::MAX,
+                font: &self.font,
+                theme: &self.theme,
+                bg: RGBA::ZERO,
+            },
+        }
+    }
+}
+
+impl Overlay<'_> {
+    /// Draws `text` centred on `center`, in physical pixels. `label` keeps the
+    /// layout between frames, so unchanged text is not laid out again.
+    pub fn text(&mut self, label: &mut OverlayText, text: &str, center: Vec2<f32>) {
+        let font = self.info.font;
+        let font_size = label.layout.font_size.resolve(&self.info.theme.metrics);
+        let scale = self.info.scale_factor;
+        if label.text != text || label.layout.built_font_size != font_size * scale {
+            label.text.clear();
+            label.text.push_str(text);
+            let unbounded = Vec2::new(f32::INFINITY, f32::INFINITY);
+            label
+                .layout
+                .build_with(text, font, font_size, scale, unbounded);
+        }
+        let font = label.layout.font(font);
+        let mut batch = self
+            .resources
+            .overlay
+            .batch_data::<MSDFVertex>(font.material(), &self.info);
+        let color = label.color;
+        label
+            .layout
+            .push_glyphs(&mut batch, font, center - label.layout.size * 0.5, |_| {
+                color
+            });
+    }
+
+    pub fn line(&mut self, a: Vec2<f32>, b: Vec2<f32>, stroke: Stroke) {
+        self.segment(a, b, stroke, 0.0);
+    }
+
+    /// Connected segments; a dash pattern runs on across the corners.
+    pub fn polyline(&mut self, points: &[Vec2<f32>], stroke: Stroke) {
+        let mut phase = 0.0;
+        for pair in points.windows(2) {
+            phase = self.segment(pair[0], pair[1], stroke, phase);
+        }
+    }
+
+    /// The arc around `center` from angle `start` over `sweep`, in radians
+    /// with y down, so a positive sweep turns clockwise on screen.
+    pub fn arc(&mut self, center: Vec2<f32>, radius: f32, start: f32, sweep: f32, stroke: Stroke) {
+        // Segments short enough that the chord stays within a quarter pixel
+        // of the circle.
+        let step = 2.0 * (1.0 - ARC_TOLERANCE / radius.max(ARC_TOLERANCE)).acos();
+        let count = ((sweep.abs() / step.max(0.01)).ceil() as usize).clamp(1, 512);
+        let at = |i: usize| {
+            let angle = start + sweep * i as f32 / count as f32;
+            center + Vec2::new(angle.cos(), angle.sin()) * radius
+        };
+        let mut phase = 0.0;
+        for i in 0..count {
+            phase = self.segment(at(i), at(i + 1), stroke, phase);
+        }
+    }
+
+    /// A line from `from` with an open head at `to`, `head` long. The head is
+    /// always solid, so it reads as one even on a dashed line.
+    pub fn arrow(&mut self, from: Vec2<f32>, to: Vec2<f32>, head: f32, stroke: Stroke) {
+        self.segment(from, to, stroke, 0.0);
+        let d = to - from;
+        let len = (d.x * d.x + d.y * d.y).sqrt();
+        if len == 0.0 {
+            return;
+        }
+        let back = d * (-head * self.info.scale_factor / len);
+        let side = Vec2::new(-back.y, back.x) * ARROW_SPREAD;
+        let solid = Stroke {
+            dash: 0.0,
+            ..stroke
+        };
+        self.segment(to, to + back + side, solid, 0.0);
+        self.segment(to, to + back - side, solid, 0.0);
+    }
+
+    /// Returns the dash phase at `b`.
+    fn segment(&mut self, a: Vec2<f32>, b: Vec2<f32>, stroke: Stroke, phase: f32) -> f32 {
+        segment(&mut self.resources.overlay, &self.info, a, b, stroke, phase)
+    }
+
+    pub fn finish(self, base: &VkBase) {
+        let resources = self.resources;
+        resources.overlay.upload(base, &resources.materials);
+    }
+}
+
+/// Draws the segment `a` to `b` into `list`, its dash pattern starting at
+/// `phase`, and returns the phase at `b`. Positions are physical pixels.
+pub(crate) fn segment(
+    list: &mut DrawList,
+    info: &DrawInfo,
+    a: Vec2<f32>,
+    b: Vec2<f32>,
+    stroke: Stroke,
+    phase: f32,
+) -> f32 {
+    let scale = info.scale_factor;
+    list.add(
+        MatType::Line,
+        LineInstance {
+            a,
+            b,
+            color: stroke.color,
+            width: stroke.width * scale,
+            dash: stroke.dash * scale,
+            gap: stroke.gap * scale,
+            phase,
+        },
+        info,
+    );
+    let d = b - a;
+    phase + (d.x * d.x + d.y * d.y).sqrt()
+}
+
+/// How a line is drawn. Widths and dashes are in logical pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Stroke {
+    pub color: RGBA,
+    pub width: f32,
+    /// Dash length; 0 draws the line solid.
+    pub dash: f32,
+    pub gap: f32,
+}
+
+impl Stroke {
+    pub const fn solid(color: RGBA, width: f32) -> Self {
+        Self {
+            color,
+            width,
+            dash: 0.0,
+            gap: 0.0,
+        }
+    }
+
+    pub const fn dashed(color: RGBA, width: f32, dash: f32, gap: f32) -> Self {
+        Self {
+            color,
+            width,
+            dash,
+            gap,
+        }
+    }
+}
+
+/// A label for [`Overlay::text`].
+pub struct OverlayText {
+    pub color: RGBA,
+    pub layout: TextLayout,
+    text: String,
+}
+
+impl OverlayText {
+    pub fn new(font_size: FontSize, color: RGBA) -> Self {
+        Self {
+            color,
+            layout: TextLayout {
+                font_size,
+                ..Default::default()
+            },
+            text: String::new(),
+        }
+    }
+}

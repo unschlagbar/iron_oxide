@@ -1,4 +1,4 @@
-use std::any::Any;
+use std::{any::Any, time::Instant};
 
 use winit::event::KeyEvent;
 
@@ -21,6 +21,12 @@ pub trait Widget: Any + 'static {
 
     fn draw_data(&mut self, element: UiRef, resources: &mut Resources, info: &mut DrawInfo) {}
 
+    /// The rectangle, as position and size, outside of which its children are
+    /// neither drawn nor hit.
+    fn child_clip(&self, element: &UiElement) -> Option<(Vec2<f32>, Vec2<f32>)> {
+        None
+    }
+
     fn interaction(&mut self, element: UiRef, ui: &mut Ui, event: UiEvent) -> InputResult {
         InputResult::None
     }
@@ -29,11 +35,27 @@ pub trait Widget: Any + 'static {
         InputResult::None
     }
 
-    fn tick(&mut self, element: UiRef, ui: &mut Ui) {}
-
-    fn is_ticking(&self) -> bool {
-        false
+    /// Runs once a deadline set with [`Ui::schedule`] is reached. Returns the
+    /// next deadline, or `None` to stop.
+    fn tick(&mut self, element: UiRef, ui: &mut Ui, now: Instant) -> Option<Instant> {
+        None
     }
+
+    /// Whether Tab can give this element the keyboard focus. It then gets
+    /// `UiEvent::Focus`, its keys, and `UiEvent::End` when the focus leaves.
+    fn focusable(&self) -> Focusable {
+        Focusable::No
+    }
+}
+
+/// How an element takes the keyboard focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focusable {
+    No,
+    /// The ui draws a ring around it while the focus came from the keyboard.
+    Ring,
+    /// It shows the focus itself, with a caret.
+    Caret,
 }
 
 pub trait ElementBuilder: Default + Widget + Sized + 'static {
@@ -51,6 +73,7 @@ pub trait ElementBuilder: Default + Widget + Sized + 'static {
             widget: Box::new(self),
             id_ptr: std::ptr::null_mut(),
             z_index: 0,
+            tooltip: None,
         }
     }
 
@@ -68,6 +91,7 @@ pub trait ElementBuilder: Default + Widget + Sized + 'static {
             widget: Box::new(self),
             id_ptr: std::ptr::null_mut(),
             z_index: 0,
+            tooltip: None,
         }
     }
 
@@ -93,6 +117,7 @@ pub trait ElementBuilder: Default + Widget + Sized + 'static {
             widget: Box::new(self),
             id_ptr: std::ptr::null_mut(),
             z_index: 0,
+            tooltip: None,
         }
     }
 

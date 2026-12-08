@@ -1,20 +1,23 @@
 use bitflags::bitflags;
 use pyronyx::vk;
 use std::{
+    collections::VecDeque,
     ops::Range,
     ptr,
     rc::Rc,
     sync::atomic::{AtomicUsize, Ordering},
+    time::{Duration, Instant},
 };
 use winit::window::CursorIcon;
 
-use super::{BuildContext, Font, UiElement, UiEvent};
+use super::{BuildContext, Canvas, Font, Layer, Theme, UiElement, UiEvent};
 use crate::{
     graphics::{Resources, VkBase, formats::RGBA},
     primitives::Vec2,
     ui::{
-        Absolute, DrawInfo, QueuedEvent, Ticking, UiRef,
-        events::{QueuedEventHandler, TickEvent},
+        DrawInfo, ElementFlags, QueuedEvent, UiRef,
+        events::Timer,
+        popup::{Popups, TOOLTIP_DELAY},
         selection::{Select, Selection},
     },
 };
@@ -34,22 +37,36 @@ pub struct Ui {
     pub current_cursor_icon: CursorIcon,
 
     pub font: Rc<Font>,
+    pub(crate) theme: Theme,
     pub visible: bool,
     pub(crate) dirty: DirtyFlags,
-    pub new_absolute: bool,
+    /// A root above the base layer was added and may cover the hovered
+    /// element: the next input runs the hover test.
+    pub(crate) recheck_hover: bool,
+    /// Content moved under the cursor, as a scroll does: the hover test runs
+    /// right after the event.
+    pub(crate) rehover: bool,
 
     // Check all this before removing a Node!
     // If not checked this will result in undefined behavior!
     pub(crate) selection: Selection,
-    pub events: QueuedEventHandler,
-    pub tick_queue: Vec<TickEvent>,
+    /// The focus came from the keyboard, so it is shown with a ring.
+    pub(crate) focus_visible: bool,
+    pub(crate) popups: Popups,
+    /// How long the pointer rests on an element before its tooltip shows.
+    pub tooltip_delay: Duration,
+    /// Events for the application, oldest first; see [`Ui::pop_event`].
+    events: VecDeque<QueuedEvent>,
+    /// At most one per element; see [`Ui::schedule`].
+    timers: Vec<Timer>,
+    pointer_lock: PointerLock,
 
     pub(crate) id_gen: AtomicUsize,
     pub(crate) elements: Vec<UiElement>,
 }
 
 impl Ui {
-    pub fn create(visible: bool, font: Rc<Font>) -> Self {
+    pub fn create(visible: bool, font: Rc<Font>, theme: Theme) -> Self {
         Self {
             size: Vec2::zero(),
             scale_factor: 1.0,
@@ -58,16 +75,22 @@ impl Ui {
             modifiers: KeyModifiers::default(),
 
             font,
+            theme,
             visible,
             dirty: DirtyFlags::Layout,
-            new_absolute: false,
+            recheck_hover: false,
+            rehover: false,
 
             cursor_icon: CursorIcon::Default,
             current_cursor_icon: CursorIcon::Default,
 
             selection: Selection::default(),
-            events: QueuedEventHandler::default(),
-            tick_queue: Vec::new(),
+            focus_visible: false,
+            popups: Popups::default(),
+            tooltip_delay: TOOLTIP_DELAY,
+            events: VecDeque::new(),
+            timers: Vec::new(),
+            pointer_lock: PointerLock::Off,
 
             // 0 is reserved for invalid UiRef
             id_gen: AtomicUsize::new(1),
@@ -75,18 +98,14 @@ impl Ui {
         }
     }
 
-    pub fn add_child_to_root(&mut self, mut element: UiElement) -> UiRef {
-        // Todo Find better solution!
-        let z_index = if element.type_of::<Absolute>() || element.type_of::<Ticking<Absolute>>() {
-            self.new_absolute = true;
-            500
-        } else {
-            10
-        };
-        let ticking = element.widget.is_ticking();
-
+    /// Adds a root element. Roots draw in their layer's order, and within a
+    /// layer in the order they were added.
+    pub fn add_child_to_root(&mut self, mut element: UiElement, layer: Layer) -> UiRef {
+        if layer != Layer::Base {
+            self.recheck_hover = true;
+        }
         element.id = self.get_id();
-        element.z_index = z_index;
+        element.z_index = layer.root_z();
         element.parent = None;
 
         let ptr = self.elements.as_ptr();
@@ -102,10 +121,6 @@ impl Ui {
             }
         }
         unsafe { element.as_mut().init(self) };
-
-        if ticking {
-            self.set_ticking(element);
-        }
 
         self.layout_changed();
         element
@@ -129,16 +144,11 @@ impl Ui {
         child.z_index = parent.z_index + 10;
         child.parent = Some(parent);
 
-        let ticking = child.widget.is_ticking();
         let child = unsafe { parent.as_mut().add_child(child, self) };
 
         if let Some(mut child) = child {
             let child_mut = unsafe { child.as_mut() };
             child_mut.init(self);
-
-            if ticking {
-                self.set_ticking(child);
-            }
 
             self.layout_changed();
             Some(child)
@@ -161,16 +171,11 @@ impl Ui {
         child.z_index = parent.z_index + 10;
         child.parent = Some(parent);
 
-        let ticking = child.widget.is_ticking();
         let child = unsafe { parent.as_mut().insert_child(child, self, idx) };
 
         if let Some(mut child) = child {
             let child_mut = unsafe { child.as_mut() };
             child_mut.init(self);
-
-            if ticking {
-                self.set_ticking(child);
-            }
 
             self.layout_changed();
             Some(child)
@@ -236,6 +241,7 @@ impl Ui {
             let element = UiRef::new(self.elements.last_mut().unwrap());
             self.remove_element(element);
         }
+        self.clear_popups();
     }
 
     pub(crate) fn get_id(&self) -> usize {
@@ -243,7 +249,8 @@ impl Ui {
     }
 
     pub(crate) fn build(&mut self) {
-        let mut context = BuildContext::default(&self.font, self.size, self.scale_factor);
+        let mut context =
+            BuildContext::default(&self.font, &self.theme, self.size, self.scale_factor);
 
         for element in &mut self.elements {
             element.predict_size(&mut context);
@@ -277,12 +284,16 @@ impl Ui {
             z_start: 0,
             z_end: i16::MAX,
             font: &self.font,
+            theme: &self.theme,
             bg: RGBA::ZERO,
         };
 
-        for raw_e in &mut self.elements {
-            raw_e.get_draw_data(resources, info);
+        for layer in Layer::ALL {
+            for root in self.elements.iter_mut().filter(|e| e.layer() == layer) {
+                root.get_draw_data(resources, info);
+            }
         }
+        self.draw_focus_ring(resources, info);
     }
 
     /// UiRef
@@ -343,6 +354,92 @@ impl Ui {
         self.selection.focused = Some(Select::new(element))
     }
 
+    /// Ends a running drag without a release: the captured element gets
+    /// `CaptureLost`.
+    pub fn cancel_capture(&mut self) {
+        if let Some(mut captured) = self.selection.captured.take() {
+            captured.as_mut().interaction(self, UiEvent::CaptureLost);
+        }
+    }
+
+    /// The captured element asks for relative motion: the cursor hidden and
+    /// held, so a drag never ends at the screen edge. An application that
+    /// grants it reports so with [`Ui::set_pointer_locked`] and forwards raw
+    /// motion through [`Ui::pointer_motion`]. Without that, the element keeps
+    /// getting `Move`.
+    pub fn request_pointer_lock(&mut self) {
+        if self.pointer_lock == PointerLock::Off {
+            self.pointer_lock = PointerLock::Requested;
+        }
+    }
+
+    pub fn release_pointer_lock(&mut self) {
+        self.pointer_lock = PointerLock::Off;
+    }
+
+    pub fn pointer_lock_requested(&self) -> bool {
+        self.pointer_lock != PointerLock::Off
+    }
+
+    /// While locked, cursor moves are dropped: the cursor is held, and the
+    /// motion arrives through [`Ui::pointer_motion`] instead.
+    pub fn set_pointer_locked(&mut self, locked: bool) {
+        if self.pointer_lock != PointerLock::Off {
+            self.pointer_lock = if locked {
+                PointerLock::Locked
+            } else {
+                PointerLock::Requested
+            };
+        }
+    }
+
+    pub(crate) fn pointer_locked(&self) -> bool {
+        self.pointer_lock == PointerLock::Locked
+    }
+
+    /// Raw motion for the captured element while the pointer is locked.
+    pub fn pointer_motion(&mut self, dx: f64, dy: f64) -> InputResult {
+        match self.selection.captured {
+            Some(mut captured) if self.pointer_locked() => {
+                captured.as_mut().interaction(self, UiEvent::Motion(dx, dy))
+            }
+            _ => InputResult::None,
+        }
+    }
+
+    /// Shows or hides an element with everything inside it. A hidden element
+    /// takes no space and gets no input; the focus, the pointer capture and
+    /// the hover inside it end.
+    pub fn set_shown(&mut self, mut element: UiRef, shown: bool) {
+        let target = unsafe { element.as_mut() };
+        if target.flags.contains(ElementFlags::Disabled) != shown {
+            return;
+        }
+        target.flags.set(ElementFlags::Disabled, !shown);
+        if !shown {
+            let id = target.id;
+            if let Some(mut focused) = self.selection.focused
+                && focused.as_ref().is_inside(id)
+            {
+                self.selection.focused = None;
+                focused.as_mut().interaction(self, UiEvent::End);
+            }
+            if let Some(mut captured) = self.selection.captured
+                && captured.as_ref().is_inside(id)
+            {
+                self.selection.captured = None;
+                captured.as_mut().interaction(self, UiEvent::CaptureLost);
+            }
+            if let Some(mut hovered) = self.selection.hovered
+                && hovered.as_ref().is_inside(id)
+            {
+                self.selection.hovered = None;
+                hovered.as_mut().interaction(self, UiEvent::HoverEnd);
+            }
+        }
+        self.layout_hover_changed();
+    }
+
     /// Ends the focus like a click outside would.
     pub fn clear_focus(&mut self) {
         if let Some(mut focused) = self.selection.focused.take() {
@@ -351,21 +448,50 @@ impl Ui {
     }
 
     pub fn handle_input(&mut self, cursor_pos: Vec2<i16>, event: UiEvent) -> InputResult {
+        let result = self.dispatch(cursor_pos, event);
+        if std::mem::take(&mut self.rehover) {
+            self.handle_move(UiEvent::Move, true);
+        }
+        self.settle_popups();
+        result
+    }
+
+    fn dispatch(&mut self, cursor_pos: Vec2<i16>, event: UiEvent) -> InputResult {
         let ui = unsafe { &mut *ptr::from_mut(self) };
         self.cursor_pos = cursor_pos;
+
+        if let UiEvent::Press(_) = event {
+            self.hide_tooltip();
+            if self.focus_visible {
+                self.focus_visible = false;
+                self.color_changed();
+            }
+            // A press outside the open menus closes them and goes no further.
+            if self.menu_open() && self.selection.captured.is_none() && !self.hovering_menu() {
+                self.close_menus();
+                return InputResult::New;
+            }
+        }
+
+        if let UiEvent::Scroll(_) = event
+            && let Some(mut latched) = self.selection.scroll_latch(cursor_pos)
+        {
+            latched.as_mut().interaction(ui, event);
+            return InputResult::New;
+        }
 
         // 1. Check and update Captured
         if let Some(captured) = &mut self.selection.captured {
             let mut captured = captured.as_ui_ref();
 
-            if event.is_release() {
+            if event.is_primary_release() {
                 self.selection.captured = None;
             }
 
             if captured.get_mut(self).interaction(ui, event).is_new() {
                 return InputResult::New;
             }
-        } else if event == UiEvent::Press {
+        } else if let UiEvent::Press(_) = event {
             let mut exit = false;
             if let Some(focused) = &mut self.selection.focused
                 && !focused.as_ref().is_in(ui.cursor_pos)
@@ -379,7 +505,14 @@ impl Ui {
             }
         }
 
-        self.handle_move(event, self.new_absolute || event == UiEvent::Move)
+        // A press or wheel with nothing hovered, such as a tap, finds its
+        // target first.
+        let unaimed = matches!(event, UiEvent::Press(_) | UiEvent::Scroll(_))
+            && self.selection.hovered.is_none();
+        self.handle_move(
+            event,
+            self.recheck_hover || unaimed || event == UiEvent::Move,
+        )
     }
 
     fn handle_move(&mut self, event: UiEvent, check_new: bool) -> InputResult {
@@ -388,24 +521,41 @@ impl Ui {
         let last_hovered = self.selection.hovered;
 
         if check_new {
-            for element in &mut self.elements {
-                if element.is_in(ui.cursor_pos) {
-                    // We still can't break since there could be a absolute element above
-                    element.update_hover(ui);
+            self.selection.hovered = None;
+            // In draw order, so the topmost element hit keeps the hover.
+            for layer in Layer::ALL {
+                for root in self.elements.iter_mut().filter(|e| e.layer() == layer) {
+                    if root.is_in(ui.cursor_pos) {
+                        root.update_hover(ui);
+                    }
                 }
             }
-            self.new_absolute = false;
+            self.recheck_hover = false;
+            if self.selection.hovered.map(|h| h.as_ui_ref().id)
+                != last_hovered.map(|h| h.as_ui_ref().id)
+            {
+                self.tooltip_hover(self.selection.hovered.map(|h| h.as_ui_ref()));
+            }
         }
 
-        match (last_hovered, self.selection.hovered) {
+        let entered = match (last_hovered, self.selection.hovered) {
             (Some(mut last), Some(mut new)) if last != new => {
                 last.as_mut().interaction(self, UiEvent::HoverEnd);
                 new.as_mut().handle_hover(ui, UiEvent::Move)
             }
+            (Some(mut last), None) => {
+                last.as_mut().interaction(self, UiEvent::HoverEnd);
+                return InputResult::None;
+            }
             // The last hovered element was removed, e.g. by a rebuild under the cursor.
             (None, Some(mut new)) => new.as_mut().handle_hover(ui, UiEvent::Move),
-            (Some(mut last), _) => last.as_mut().handle_hover(ui, event),
-            (None, None) => InputResult::None,
+            (Some(mut last), _) => return last.as_mut().handle_hover(ui, event),
+            (None, None) => return InputResult::None,
+        };
+        // An event that found a new hover, other than the move, goes to it too.
+        match self.selection.hovered {
+            Some(mut new) if event != UiEvent::Move => new.as_mut().handle_hover(ui, event),
+            _ => entered,
         }
     }
 
@@ -413,46 +563,90 @@ impl Ui {
         self.selection.get_hovered()
     }
 
-    pub fn process_ticks(&mut self) {
-        let ui = unsafe { &mut *ptr::from_mut(self) };
-        let ui2 = unsafe { &mut *ptr::from_mut(self) };
+    /// The id of the [`Canvas`] under the cursor, if the cursor is over one and
+    /// no element above it. Input there belongs to the application.
+    pub fn hovered_canvas(&self) -> Option<u16> {
+        let hovered = self.selection.hovered.as_ref()?;
+        hovered
+            .as_ref()
+            .downcast_ref::<Canvas>()
+            .map(|canvas| canvas.id)
+    }
 
-        self.tick_queue.retain(|x| !x.done);
+    /// Ends the hover, as the cursor leaving the window does. The next `Move`
+    /// finds it again.
+    pub fn clear_hover(&mut self) {
+        if let Some(mut hovered) = self.selection.hovered.take() {
+            hovered.as_mut().interaction(self, UiEvent::HoverEnd);
+        }
+        self.tooltip_hover(None);
+        self.settle_popups();
+    }
 
-        for tick in &self.tick_queue {
-            let id = tick.element_id;
+    /// Makes sure the element's [`Widget::tick`] runs no later than `at`. An
+    /// earlier deadline already set for it stays.
+    ///
+    /// [`Widget::tick`]: crate::ui::widget::Widget::tick
+    pub fn schedule(&mut self, element: UiRef, at: Instant) {
+        match self.timers.iter_mut().find(|t| t.element.id == element.id) {
+            Some(timer) => timer.at = timer.at.min(at),
+            None => self.timers.push(Timer { element, at }),
+        }
+    }
 
-            if let Some(element) = ui.get_element_mut(id) {
-                let element_ref = UiRef::new(element);
-                element.widget.tick(element_ref, ui2);
-            } else {
-                panic!("Tick element not found: {}", id);
+    pub fn cancel(&mut self, id: usize) {
+        self.timers.retain(|t| t.element.id != id);
+    }
+
+    /// When [`Ui::run_due`] has to run next, if anything is scheduled.
+    pub fn next_deadline(&self) -> Option<Instant> {
+        let timers = self.timers.iter().map(|t| t.at).min();
+        match (timers, self.tooltip_due()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Ticks every element whose deadline is not after `now`.
+    pub fn run_due(&mut self, now: Instant) {
+        // Bounded, so a widget returning a deadline that is already due runs
+        // again on the next call instead of looping here.
+        for _ in 0..self.timers.len() {
+            let Some(pos) = self.timers.iter().position(|t| t.at <= now) else {
+                break;
             };
+            let mut element = self.timers.swap_remove(pos).element;
+            let ui = unsafe { &mut *ptr::from_mut(self) };
+            if let Some(next) = unsafe { element.as_mut() }.widget.tick(element, ui, now) {
+                self.schedule(element, next);
+            }
+        }
+        self.run_tooltip(now);
+        self.settle_popups();
+    }
+
+    pub(crate) fn update_timer_ptr(&mut self, element: UiRef) {
+        if let Some(timer) = self.timers.iter_mut().find(|t| t.element.id == element.id) {
+            timer.element = element;
         }
     }
 
-    pub fn set_ticking(&mut self, element: UiRef) {
-        self.tick_queue.push(TickEvent::new(element));
+    pub fn theme(&self) -> &Theme {
+        &self.theme
     }
 
-    pub fn remove_tick(&mut self, id: usize) {
-        if let Some(pos) = self.tick_queue.iter().position(|x| x.element_id == id) {
-            self.tick_queue[pos].done = true;
+    /// Restyles every widget at the next update.
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+        self.layout_changed();
+    }
+
+    /// Physical pixels per logical pixel, as the window's monitor has it.
+    pub fn set_scale_factor(&mut self, scale_factor: f32) {
+        if scale_factor != self.scale_factor {
+            self.scale_factor = scale_factor;
+            self.layout_changed();
         }
-    }
-
-    pub(crate) fn update_tick_ptrs(&mut self, element: UiRef) {
-        if let Some(pos) = self
-            .tick_queue
-            .iter()
-            .position(|x| x.element_id == element.id)
-        {
-            self.tick_queue[pos].element = element;
-        }
-    }
-
-    pub fn needs_ticking(&self) -> bool {
-        !self.tick_queue.is_empty()
     }
 
     pub fn resize(&mut self, new_size: Vec2<f32>) {
@@ -460,12 +654,14 @@ impl Ui {
         self.size = new_size;
     }
 
-    pub fn set_event(&mut self, event: QueuedEvent) {
-        self.events.set(event);
+    pub fn push_event(&mut self, event: QueuedEvent) {
+        self.events.push_back(event);
     }
 
-    pub fn get_event(&mut self) -> Option<QueuedEvent> {
-        self.events.get()
+    /// The queue is unbounded: the application drains it after every batch
+    /// of input, or it grows with every event a widget reports.
+    pub fn pop_event(&mut self) -> Option<QueuedEvent> {
+        self.events.pop_front()
     }
 
     pub fn color_changed(&mut self) {
@@ -488,7 +684,8 @@ impl Ui {
         !matches!(self.dirty, DirtyFlags::None)
     }
 
-    pub fn update(&mut self, base: &VkBase, resources: &mut Resources, start: usize) {
+    pub fn update(&mut self, base: &VkBase, resources: &mut Resources) {
+        self.settle_popups();
         if !self.visible || !self.is_dirty() {
             return;
         }
@@ -501,11 +698,9 @@ impl Ui {
             self.handle_move(UiEvent::Move, true);
         }
 
-        resources.clear_batches();
-
+        resources.ui.clear();
         self.get_instaces(resources);
-
-        resources.upload(base, start);
+        resources.ui.upload(base, &resources.materials);
     }
 }
 
@@ -602,4 +797,11 @@ bitflags! {
         const Ctrg = 0b00000010;
         const Alt = 0b00000100;
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PointerLock {
+    Off,
+    Requested,
+    Locked,
 }

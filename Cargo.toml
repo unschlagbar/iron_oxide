@@ -31,11 +31,19 @@ winit = { version = "0.30", default-features = false, features = [
 [target.'cfg(all(not(target_os = "android"), not(target_os = "linux")))'.dependencies]
 winit = { version = "0.30", optional = true }
 
+# Already in the tree through winit; only the clipboard's features are added.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+] }
+
 [features]
 default = ["vulkan"]
-# Reading the system clipboard, which on wayland means speaking the protocol.
-# Separable because it is linux-only and nothing else in the crate needs it.
-clipboard = []
+# Reading and writing the system clipboard: Win32 on Windows, the protocol
+# itself on wayland.
+clipboard = ["dep:windows-sys"]
 vulkan = ["pyronyx", "winit", "png", "ndk", "crc32fast"]
 x11 = ["winit/x11"]
 # TLS comes along by default: an http client without https is barely useful.

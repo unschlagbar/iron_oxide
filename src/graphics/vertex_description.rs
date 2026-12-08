@@ -10,7 +10,7 @@ pub trait VertexDescription: Sized + Copy + 'static {
         ptr::from_ref(self).cast()
     }
 
-    /// `Resources::add` drops instances that would draw nothing.
+    /// `DrawList::add` drops instances that would draw nothing.
     fn is_visible(&self) -> bool {
         true
     }

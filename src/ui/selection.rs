@@ -1,4 +1,13 @@
-use crate::ui::{UiElement, UiRef};
+use std::time::{Duration, Instant};
+
+use crate::{
+    primitives::Vec2,
+    ui::{UiElement, UiRef},
+};
+
+/// Scroll events closer together than this are one gesture, which stays
+/// with the area that took its first step.
+const SCROLL_GESTURE: Duration = Duration::from_millis(250);
 
 #[derive(Default, Debug)]
 pub(crate) struct Selection {
@@ -8,6 +17,9 @@ pub(crate) struct Selection {
     pub focused: Option<Select>,
     /// Blocks all other interactions
     pub captured: Option<Select>,
+    /// The scroll area the running scroll gesture belongs to, and when it last
+    /// got a step.
+    pub scrolling: Option<(Select, Instant)>,
 }
 impl Selection {
     pub fn update_ptr(&mut self, element: UiRef) {
@@ -22,6 +34,31 @@ impl Selection {
         if let Some(captured) = &mut self.captured {
             captured.update_ptr(element);
         }
+
+        if let Some((scrolling, _)) = &mut self.scrolling {
+            scrolling.update_ptr(element);
+        }
+    }
+
+    /// Ties the running scroll gesture to `element`.
+    pub fn latch_scroll(&mut self, element: UiRef) {
+        self.scrolling = Some((Select::new(element), Instant::now()));
+    }
+
+    /// The area the running scroll gesture belongs to, while the cursor is
+    /// still over it. Each call counts as a step of the gesture.
+    pub fn scroll_latch(&mut self, cursor: Vec2<i16>) -> Option<Select> {
+        let now = Instant::now();
+        match &mut self.scrolling {
+            Some((element, at)) if now - *at < SCROLL_GESTURE && element.as_ref().is_in(cursor) => {
+                *at = now;
+                Some(*element)
+            }
+            _ => {
+                self.scrolling = None;
+                None
+            }
+        }
     }
 
     pub fn get_hovered(&mut self) -> Option<&mut UiElement> {
@@ -30,10 +67,6 @@ impl Selection {
 
     pub fn set_hover(&mut self, element: UiRef) {
         self.hovered = Some(Select::new(element));
-    }
-
-    pub fn get_focused<'a>(&mut self) -> Option<&'a mut UiElement> {
-        self.focused.as_mut().map(|x| x.as_mut())
     }
 
     pub fn set_capture(&mut self, element: UiRef) {
@@ -72,6 +105,12 @@ impl Selection {
             && captured.id == id
         {
             self.captured = None;
+        }
+
+        if let Some((scrolling, _)) = &self.scrolling
+            && scrolling.id == id
+        {
+            self.scrolling = None;
         }
 
         was_hover

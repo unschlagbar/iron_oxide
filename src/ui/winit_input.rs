@@ -1,5 +1,6 @@
 use winit::{
-    event::{TouchPhase, WindowEvent},
+    dpi::PhysicalPosition,
+    event::{MouseButton, TouchPhase, WindowEvent},
     window::{CursorIcon, Window},
 };
 
@@ -12,21 +13,20 @@ use crate::{
 };
 
 impl Ui {
+    /// The cursor moved to `position`, in physical pixels. The same as a
+    /// `CursorMoved` event, for callers that coalesce or synthesize moves.
+    pub fn pointer_moved(&mut self, position: PhysicalPosition<f64>) -> InputResult {
+        if self.pointer_locked() {
+            return InputResult::None;
+        }
+        self.cursor_icon = CursorIcon::Default;
+        self.handle_input(position.into(), UiEvent::Move)
+    }
+
+    /// Feeds a window event to the tree. Never requests a redraw: the caller
+    /// checks [`Ui::is_dirty`] and decides when to draw.
     pub fn window_event(&mut self, event: &WindowEvent, window: &Window) -> InputResult {
-        if matches!(
-            event,
-            WindowEvent::CursorMoved {
-                device_id: _,
-                position: _
-            }
-        ) || matches!(
-            event,
-            WindowEvent::MouseInput {
-                device_id: _,
-                state: _,
-                button: _,
-            }
-        ) {
+        if matches!(event, WindowEvent::MouseInput { .. }) {
             self.cursor_icon = CursorIcon::Default;
         }
 
@@ -34,9 +34,10 @@ impl Ui {
             WindowEvent::CursorMoved {
                 device_id: _,
                 position,
-            } => self.handle_input((*position).into(), UiEvent::Move),
+            } => self.pointer_moved(*position),
             WindowEvent::CursorLeft { device_id: _ } => {
-                self.handle_input(self.cursor_pos, UiEvent::HoverEnd)
+                self.clear_hover();
+                InputResult::None
             }
             WindowEvent::MouseWheel {
                 device_id: _,
@@ -53,17 +54,18 @@ impl Ui {
                 TouchPhase::Started => {
                     self.cursor_pos = touch.location.into();
                     self.handle_input(self.cursor_pos, UiEvent::Move);
-                    self.handle_input(self.cursor_pos, UiEvent::Press)
+                    self.handle_input(self.cursor_pos, UiEvent::Press(MouseButton::Left))
                 }
                 TouchPhase::Ended => {
-                    let result = self.handle_input(self.cursor_pos, UiEvent::Release);
+                    let result =
+                        self.handle_input(self.cursor_pos, UiEvent::Release(MouseButton::Left));
                     self.cursor_pos = Vec2::new(-1, -1);
-                    self.handle_input(self.cursor_pos, UiEvent::HoverEnd);
+                    self.clear_hover();
                     result
                 }
                 TouchPhase::Cancelled => {
                     self.cursor_pos = Vec2::new(-1, -1);
-                    self.handle_input(self.cursor_pos, UiEvent::Release)
+                    self.handle_input(self.cursor_pos, UiEvent::Release(MouseButton::Left))
                 }
                 TouchPhase::Moved => {
                     self.cursor_pos = touch.location.into();
@@ -74,13 +76,7 @@ impl Ui {
                 device_id: _,
                 event,
                 is_synthetic: _,
-            } => {
-                if let Some(element) = self.selection.get_focused() {
-                    element.handle_key(self, event)
-                } else {
-                    InputResult::None
-                }
-            }
+            } => self.key_input(event),
             // Tracked on their own event rather than read off a key press:
             // winit reports a modifier's state, not a keystroke, and a shortcut
             // needs to know what is held while an unrelated key is pressed.
@@ -96,16 +92,11 @@ impl Ui {
                 scale_factor,
                 inner_size_writer: _,
             } => {
-                self.scale_factor = *scale_factor as f32;
-                self.layout_changed();
+                self.set_scale_factor(*scale_factor as f32);
                 InputResult::New
             }
             _ => InputResult::None,
         };
-
-        if self.is_dirty() && result.is_new() {
-            window.request_redraw();
-        }
 
         self.apply_cursor(window);
         result

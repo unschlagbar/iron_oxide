@@ -248,3 +248,65 @@ impl VertexDescription for ShadowInstance {
         },
     ];
 }
+
+/// One segment for `MatType::Line`, in physical pixels.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LineInstance {
+    pub a: Vec2<f32>,
+    pub b: Vec2<f32>,
+    pub color: RGBA,
+    pub width: f32,
+    /// Dash length; 0 draws the line solid.
+    pub dash: f32,
+    pub gap: f32,
+    /// How far into the dash pattern `a` lies, so a pattern continues over
+    /// the segments of a polyline.
+    pub phase: f32,
+}
+
+impl VertexDescription for LineInstance {
+    const GET_BINDING_DESCRIPTION: &[VertexInputBindingDescription] =
+        &[VertexInputBindingDescription {
+            binding: 0,
+            stride: size_of::<Self>() as _,
+            input_rate: vk::VertexInputRate::Instance,
+        }];
+
+    const GET_ATTRIBUTE_DESCRIPTIONS: &[VertexInputAttributeDescription] = &[
+        VertexInputAttributeDescription {
+            binding: 0,
+            location: 0,
+            format: Format::R32G32Sfloat,
+            offset: offset_of!(Self, a) as u32,
+        },
+        VertexInputAttributeDescription {
+            binding: 0,
+            location: 1,
+            format: Format::R32G32Sfloat,
+            offset: offset_of!(Self, b) as u32,
+        },
+        VertexInputAttributeDescription {
+            binding: 0,
+            location: 2,
+            format: Format::R8G8B8A8Unorm,
+            offset: offset_of!(Self, color) as u32,
+        },
+        VertexInputAttributeDescription {
+            binding: 0,
+            location: 3,
+            format: Format::R32Sfloat,
+            offset: offset_of!(Self, width) as u32,
+        },
+        VertexInputAttributeDescription {
+            binding: 0,
+            location: 4,
+            format: Format::R32G32B32Sfloat,
+            offset: offset_of!(Self, dash) as u32,
+        },
+    ];
+
+    fn is_visible(&self) -> bool {
+        self.color.a != 0 && self.width > 0.0
+    }
+}

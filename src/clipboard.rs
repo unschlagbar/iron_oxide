@@ -1,5 +1,7 @@
 //! Reading and writing the system clipboard.
 //!
+//! On Windows this is the Win32 clipboard, plain UTF-16 text.
+//!
 //! Wayland has no clipboard call: the selection is an object on a socket, so
 //! this speaks the protocol itself. It opens its own connection rather than
 //! borrowing the window's, which rules out the core `wl_data_device` — the
@@ -16,12 +18,12 @@
 //! event asking for them, so owning the selection means holding a connection
 //! open for as long as the selection is ours. That runs on a thread of its own.
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn text() -> Option<String> {
     None
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn set_text(_text: String) {}
 
 #[cfg(not(target_os = "linux"))]
@@ -31,6 +33,107 @@ pub fn read(_wanted: &[&str]) -> Option<(String, Vec<u8>)> {
 
 #[cfg(target_os = "linux")]
 pub use linux::{read, set_text, text};
+
+#[cfg(windows)]
+pub use windows::{set_text, text};
+
+#[cfg(windows)]
+mod windows {
+    use std::{thread, time::Duration};
+
+    use windows_sys::Win32::{
+        Foundation::GlobalFree,
+        System::{
+            DataExchange::{
+                CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+            },
+            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
+        },
+    };
+
+    /// From `Win32_System_Ole`, which is not worth its compile time for one
+    /// constant.
+    const CF_UNICODETEXT: u32 = 13;
+    /// Another application can hold the clipboard open for a moment, so
+    /// opening it is retried briefly before giving up.
+    const OPEN_ATTEMPTS: u32 = 10;
+    const OPEN_RETRY: Duration = Duration::from_millis(2);
+
+    /// Open for as long as it lives.
+    struct Open;
+
+    impl Open {
+        fn new() -> Option<Self> {
+            for _ in 0..OPEN_ATTEMPTS {
+                // No owner window: the text is handed over whole, so nothing
+                // has to answer for it later.
+                if unsafe { OpenClipboard(0) } != 0 {
+                    return Some(Self);
+                }
+                thread::sleep(OPEN_RETRY);
+            }
+            None
+        }
+    }
+
+    impl Drop for Open {
+        fn drop(&mut self) {
+            unsafe { CloseClipboard() };
+        }
+    }
+
+    /// The text on the clipboard, or nothing if it holds no text.
+    pub fn text() -> Option<String> {
+        let _open = Open::new()?;
+        let handle = unsafe { GetClipboardData(CF_UNICODETEXT) };
+        if handle == 0 {
+            return None;
+        }
+        let memory = handle as *mut _;
+        let data = unsafe { GlobalLock(memory) } as *const u16;
+        if data.is_null() {
+            return None;
+        }
+        // Nul-terminated, but never past the block.
+        let max = unsafe { GlobalSize(memory) } / 2;
+        let units = unsafe { std::slice::from_raw_parts(data, max) };
+        let len = units.iter().position(|&u| u == 0).unwrap_or(max);
+        let text = String::from_utf16_lossy(&units[..len]);
+        unsafe { GlobalUnlock(memory) };
+        // Windows writes line breaks as \r\n; the text fields break on \n.
+        Some(text.replace("\r\n", "\n"))
+    }
+
+    /// Puts `text` on the clipboard.
+    pub fn set_text(text: String) {
+        let Some(_open) = Open::new() else {
+            return;
+        };
+        let units: Vec<u16> = text
+            .replace('\n', "\r\n")
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        unsafe {
+            EmptyClipboard();
+            let memory = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2);
+            if memory.is_null() {
+                return;
+            }
+            let data = GlobalLock(memory) as *mut u16;
+            if data.is_null() {
+                GlobalFree(memory);
+                return;
+            }
+            data.copy_from_nonoverlapping(units.as_ptr(), units.len());
+            GlobalUnlock(memory);
+            // On success the clipboard owns the memory.
+            if SetClipboardData(CF_UNICODETEXT, memory as isize) == 0 {
+                GlobalFree(memory);
+            }
+        }
+    }
+}
 
 #[cfg(target_os = "linux")]
 mod linux {

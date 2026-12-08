@@ -1,4 +1,8 @@
-use winit::window::CursorIcon;
+use winit::{
+    event::{ElementState, KeyEvent, MouseButton},
+    keyboard::{Key, NamedKey},
+    window::CursorIcon,
+};
 
 use super::{BuildContext, UiElement, UiRect, UiUnit};
 use crate::{
@@ -6,10 +10,10 @@ use crate::{
     primitives::Vec2,
     ui::{
         ButtonContext, DrawInfo, FlexAxis, QueuedEvent, Shadow, Ui, UiEvent, UiRef,
-        materials::{MatType, ShadowInstance, UiInstance},
+        container::{BoxStyle, draw_box},
         system::InputResult,
         units::FlexAlign,
-        widget::Widget,
+        widget::{Focusable, Widget},
     },
 };
 
@@ -108,30 +112,18 @@ impl Widget for Button {
     }
 
     fn draw_data(&mut self, element: UiRef, resources: &mut Resources, info: &mut DrawInfo) {
-        let corner = self.corner[0].px_16(element.size, info.scale_factor);
-
-        if self.shadow.color != RGBA::ZERO {
-            let to_add = ShadowInstance {
-                color: self.shadow.color,
-                pos: element.pos.into_i16() + self.shadow.offset,
-                size: element.size,
-                blur: self.shadow.blur,
-                corner,
-            };
-            resources.add(MatType::Shadow, to_add, info);
-        }
-
-        let to_add = UiInstance {
-            color: info.fill(self.color, self.shadow.color != RGBA::ZERO),
-            border_color: self.border_color,
-            border: self.border,
-            pos: element.pos.into_i16(),
-            size: element.size,
-            corner,
-        };
-        if to_add.shows() {
-            resources.add(MatType::Basic, to_add, info);
-        }
+        draw_box(
+            element,
+            resources,
+            info,
+            BoxStyle {
+                color: self.color,
+                border_color: self.border_color,
+                border: self.border,
+                corner: self.corner[0],
+                shadow: &self.shadow,
+            },
+        );
     }
 
     fn interaction(&mut self, element: UiRef, ui: &mut Ui, event: UiEvent) -> InputResult {
@@ -145,15 +137,15 @@ impl Widget for Button {
         let is_in = element.is_in(ui.cursor_pos);
 
         if is_in {
-            ui.set_event(QueuedEvent::new(&element, event, self.message));
+            ui.push_event(QueuedEvent::new(&element, event, self.message));
         }
 
         match event {
-            UiEvent::Press => {
+            UiEvent::Press(MouseButton::Left) => {
                 self.state = ButtonState::Pressed;
                 ui.selection.set_capture(element);
             }
-            UiEvent::Release | UiEvent::TouchRelease => {
+            UiEvent::Release(MouseButton::Left) => {
                 if is_in {
                     self.state = ButtonState::Hovered;
                 } else {
@@ -184,6 +176,38 @@ impl Widget for Button {
         }
 
         result
+    }
+
+    /// Space or Enter on a focused button clicks it: the same `Press` and
+    /// `Release` a click sends.
+    fn key_event(&mut self, element: UiRef, ui: &mut Ui, event: &KeyEvent) -> InputResult {
+        let activates = matches!(
+            event.logical_key,
+            Key::Named(NamedKey::Space | NamedKey::Enter)
+        );
+        if self.state == ButtonState::Disabled || !activates {
+            return InputResult::None;
+        }
+        if event.state == ElementState::Pressed && !event.repeat {
+            for event in [
+                UiEvent::Press(MouseButton::Left),
+                UiEvent::Release(MouseButton::Left),
+            ] {
+                ui.push_event(QueuedEvent::new(&element, event, self.message));
+            }
+            if let Some(call) = self.callback {
+                let event = UiEvent::Release(MouseButton::Left);
+                call(ButtonContext { ui, element, event });
+            }
+        }
+        InputResult::New
+    }
+
+    fn focusable(&self) -> Focusable {
+        match self.state {
+            ButtonState::Disabled => Focusable::No,
+            _ => Focusable::Ring,
+        }
     }
 }
 

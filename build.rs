@@ -1,5 +1,9 @@
+#[path = "src/shader_build.rs"]
+mod shader_build;
+
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
+    shader_build::compile_dir("shaders", "spv");
     println!("cargo::rustc-check-cfg=cfg(ui_ref_check)");
 
     // On in every build with debug assertions; the feature forces it on in release too.

@@ -14,14 +14,14 @@ use crate::{
     ui::materials::MatType,
 };
 
-const HEADER_TAG: &[u8; 16] = b"ARTERY/FONT\0\0\0\0\0";
-const HEADER_MAGIC: u32 = 0x4d27_6a5c;
-const FOOTER_MAGIC: u32 = 0x55cc_b363;
-const REAL_F32: u32 = 0x14;
-const HEADER_LEN: usize = 112;
-const FOOTER_LEN: usize = 32;
+pub(crate) const HEADER_TAG: &[u8; 16] = b"ARTERY/FONT\0\0\0\0\0";
+pub(crate) const HEADER_MAGIC: u32 = 0x4d27_6a5c;
+pub(crate) const FOOTER_MAGIC: u32 = 0x55cc_b363;
+pub(crate) const REAL_F32: u32 = 0x14;
+pub(crate) const HEADER_LEN: usize = 112;
+pub(crate) const FOOTER_LEN: usize = 32;
 
-const CP_UNICODE: u32 = 1;
+pub(crate) const CP_UNICODE: u32 = 1;
 const ORIENTATION_BOTTOM_UP: i32 = -1;
 const IMAGE_SRGB: u32 = 1;
 const IMAGE_LINEAR_MASK: u32 = 2;
@@ -38,14 +38,20 @@ const MISSING: RawGlyph = RawGlyph {
 
 /// One font variant of an atlas. All metrics are in em with y pointing down,
 /// so `ascender` is negative and `descender` positive.
+#[derive(Clone)]
 pub struct Font {
     pub name: String,
     direct: [RawGlyph; 256],
     /// Sorted, parallel to `glyphs`; only codepoints `>= DIRECT`.
     codepoints: Vec<u32>,
     glyphs: Vec<RawGlyph>,
+    /// Drawn for a character the atlas does not hold, so the gap shows: the
+    /// replacement character, or `?` without one.
+    fallback: RawGlyph,
     /// Sorted by `left << 32 | right`.
     kerning: Vec<(u64, f32)>,
+    /// The widest digit's advance in em: every digit's, in tabular figures.
+    pub digit_advance: f32,
     /// Distance between two lines
     pub line_height: f32,
     pub ascender: f32,
@@ -64,7 +70,9 @@ impl Font {
             direct: [MISSING; 256],
             codepoints: Vec::new(),
             glyphs: Vec::new(),
+            fallback: MISSING,
             kerning: Vec::new(),
+            digit_advance: 0.0,
             line_height: 1.0,
             ascender: -1.0,
             descender: 0.0,
@@ -85,15 +93,13 @@ impl Font {
         }
     }
 
+    /// The glyph for `char`; the fallback for a visible character the atlas
+    /// does not hold.
     pub fn get_glyph(&self, char: char) -> &RawGlyph {
-        let c = char as u32;
-        if (c as usize) < 256 {
-            &self.direct[c as usize]
-        } else {
-            match self.codepoints.binary_search(&c) {
-                Ok(i) => &self.glyphs[i],
-                Err(_) => &MISSING,
-            }
+        match self.glyph(char) {
+            Some(glyph) => glyph,
+            None if char.is_control() => &MISSING,
+            None => &self.fallback,
         }
     }
 
@@ -115,6 +121,22 @@ impl Font {
         match self.kerning.binary_search_by_key(&key, |&(k, _)| k) {
             Ok(i) => self.kerning[i].1,
             Err(_) => 0.0,
+        }
+    }
+
+    /// Adds the glyphs of `other` this font lacks, at their code points.
+    /// Both must sample the same atlas image.
+    fn add_glyphs(&mut self, other: &Font) {
+        for (own, theirs) in self.direct.iter_mut().zip(&other.direct) {
+            if own.advance == 0.0 {
+                *own = *theirs;
+            }
+        }
+        for (&codepoint, glyph) in other.codepoints.iter().zip(&other.glyphs) {
+            if let Err(i) = self.codepoints.binary_search(&codepoint) {
+                self.codepoints.insert(i, codepoint);
+                self.glyphs.insert(i, *glyph);
+            }
         }
     }
 
@@ -221,6 +243,18 @@ impl<'a> ArteryFont<'a> {
 
     pub fn font(&self, name: &str) -> Option<Rc<Font>> {
         self.fonts.iter().find(|f| f.name == name).cloned()
+    }
+
+    /// The first named variant with the glyphs of the others added where it
+    /// has none, such as an icon font in the same image, so one text can hold
+    /// both. Metrics, kerning and the fallback are the first's.
+    pub fn combined(&self, names: &[&str]) -> Option<Rc<Font>> {
+        let (first, rest) = names.split_first()?;
+        let mut font = Font::clone(&*self.font(first)?);
+        for name in rest {
+            font.add_glyphs(&*self.font(name)?);
+        }
+        Some(Rc::new(font))
     }
 }
 
@@ -365,7 +399,14 @@ impl Font {
             }
         }
         wide.sort_unstable_by_key(|&(c, _)| c);
-        let (codepoints, glyphs) = wide.into_iter().unzip();
+        let (codepoints, glyphs): (Vec<u32>, Vec<RawGlyph>) = wide.into_iter().unzip();
+        let digit_advance = ('0'..='9')
+            .map(|d| direct[d as usize].advance)
+            .fold(0.0, f32::max);
+        let fallback = match codepoints.binary_search(&(char::REPLACEMENT_CHARACTER as u32)) {
+            Ok(i) => glyphs[i],
+            Err(_) => direct['?' as usize],
+        };
 
         let mut kerning = Vec::new();
         for _ in 0..kern_count {
@@ -380,7 +421,9 @@ impl Font {
             direct,
             codepoints,
             glyphs,
+            fallback,
             kerning,
+            digit_advance,
             line_height: line_height * s,
             ascender: -ascender * s,
             descender: -descender * s,
@@ -433,149 +476,6 @@ fn stored_len(len: u32) -> usize {
 }
 
 /// CRC-32 (IEEE) without the final inversion, as the format stores it.
-fn checksum(data: &[u8]) -> u32 {
+pub(crate) fn checksum(data: &[u8]) -> u32 {
     !crc32fast::hash(data)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::serial::WriteTo;
-
-    /// A minimal arfont: one variant with the given glyphs and kern pairs, one
-    /// 64x32 image.
-    fn encode(
-        glyphs: &[[f32; 10]],
-        codepoints: &[u32],
-        kern: &[(u32, u32, f32)],
-        raw_bottom_up: bool,
-    ) -> Vec<u8> {
-        const VARIANT_HEADER_LEN: usize = 192;
-        const IMAGE_HEADER_LEN: usize = 64;
-        const GLYPH_LEN: usize = 48;
-        const KERN_PAIR_LEN: usize = 16;
-
-        let name = b"Test";
-        let image_data = [7u8; 6];
-        let pad = |len: usize| (len + 3) & !3;
-
-        let variants_len = VARIANT_HEADER_LEN
-            + pad(name.len() + 1)
-            + glyphs.len() * GLYPH_LEN
-            + kern.len() * KERN_PAIR_LEN;
-        let images_len = IMAGE_HEADER_LEN + pad(image_data.len());
-
-        let mut out = Vec::new();
-        let o = &mut out;
-        let u32s = |o: &mut Vec<u8>, values: &[u32]| {
-            for v in values {
-                v.write(o).unwrap();
-            }
-        };
-
-        o.extend_from_slice(HEADER_TAG);
-        u32s(o, &[HEADER_MAGIC, 1, 0, REAL_F32, 0, 0, 0, 0]);
-        u32s(
-            o,
-            &[0, 0, 1, variants_len as u32, 1, images_len as u32, 0, 0],
-        );
-        u32s(o, &[0; 8]);
-        assert_eq!(o.len(), HEADER_LEN);
-
-        u32s(o, &[0, 400, CP_UNICODE, 6, 0, 0, 0, 0, 0, 0, 0, 0]);
-        let mut metrics: [f32; 32] = [0.0; 32];
-        metrics[..6].copy_from_slice(&[40.0, 4.0, 2.0, 1.8, -0.4, 2.4]);
-        for m in metrics {
-            m.write(o).unwrap();
-        }
-        u32s(
-            o,
-            &[name.len() as u32, 0, glyphs.len() as u32, kern.len() as u32],
-        );
-        o.extend_from_slice(name);
-        o.resize(pad(o.len() + 1), 0);
-        for (g, &cp) in glyphs.iter().zip(codepoints) {
-            u32s(o, &[cp, 0]);
-            for v in g {
-                v.write(o).unwrap();
-            }
-        }
-        for &(a, b, advance) in kern {
-            u32s(o, &[a, b]);
-            advance.write(o).unwrap();
-            0u32.write(o).unwrap(); // vertical advance
-        }
-
-        let (encoding, orientation) = if raw_bottom_up { (1, -1) } else { (8, 0) };
-        u32s(o, &[0, encoding, 64, 32, 4, 8, 6, 0]);
-        (orientation as i32).write(o).unwrap();
-        u32s(o, &[0, 0, 0, 0, 0, 0, image_data.len() as u32]);
-        o.extend_from_slice(&image_data);
-        o.resize(pad(o.len()), 0);
-
-        let total = o.len() + FOOTER_LEN;
-        u32s(o, &[0, FOOTER_MAGIC, 0, 0, 0, 0, total as u32]);
-        let crc = super::checksum(o);
-        crc.write(o).unwrap();
-        out
-    }
-
-    const A: [f32; 10] = [0.1, -0.2, 1.1, 1.6, 3.5, 2.5, 14.5, 20.5, 1.2, 0.0];
-
-    #[test]
-    fn parses_metrics_and_flips_to_y_down() {
-        let file = encode(
-            &[A, A],
-            &[b'A' as u32, 0x2014],
-            &[(65, 0x2014, -0.2)],
-            false,
-        );
-        let atlas = ArteryFont::parse(&file).unwrap();
-        let font = &atlas.fonts[0];
-
-        assert_eq!(font.name, "Test");
-        assert_eq!(font.distance_range, 4.0);
-        assert_eq!(font.ascender, -0.9);
-        assert_eq!(font.descender, 0.2);
-        assert_eq!(font.line_height, 1.2);
-
-        for c in ['A', '—'] {
-            let g = font.get_glyph(c);
-            assert_eq!((g.left, g.right, g.advance), (0.05, 0.55, 0.6));
-            assert_eq!((g.top, g.bottom), (-0.8, 0.1));
-            assert_eq!((g.atlas_start.x, g.atlas_start.y), (3.5, 32.0 - 20.5));
-            assert_eq!((g.atlas_end.x, g.atlas_end.y), (14.5, 32.0 - 2.5));
-        }
-        assert_eq!(font.get_glyph('°').advance, 0.0);
-        assert!(!font.has_glyph('°') && font.has_glyph('—'));
-        assert_eq!(font.kerning('A', '—'), -0.1);
-        assert_eq!(font.kerning('—', 'A'), 0.0);
-
-        assert_eq!(atlas.images[0].encoding, ImageEncoding::Png);
-        assert_eq!(atlas.images[0].data, &[7; 6]);
-    }
-
-    #[test]
-    fn raw_bottom_up_image_is_not_flipped() {
-        let file = encode(&[A], &[b'A' as u32], &[], true);
-        let atlas = ArteryFont::parse(&file).unwrap();
-        let g = atlas.fonts[0].get_glyph('A');
-        assert_eq!((g.atlas_start.y, g.atlas_end.y), (20.5, 2.5));
-    }
-
-    #[test]
-    fn rejects_damage() {
-        let file = encode(&[A], &[b'A' as u32], &[], false);
-        let mut flipped = file.clone();
-        flipped[HEADER_LEN + 70] ^= 1;
-        assert_eq!(ArteryFont::parse(&flipped).err(), Some(FontError::Checksum));
-        assert_eq!(
-            ArteryFont::parse(&file[..file.len() - 4]).err(),
-            Some(FontError::NotArteryFont)
-        );
-        assert_eq!(
-            ArteryFont::parse(&file[..40]).err(),
-            Some(FontError::Truncated)
-        );
-    }
 }

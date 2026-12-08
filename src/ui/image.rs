@@ -35,7 +35,7 @@ impl Widget for Image {
             uv_start: atlas_entry.uv_start,
             uv_size: atlas_entry.uv_size,
         };
-        resources.add(MatType::Atlas, to_add, info);
+        resources.ui.add(MatType::Atlas, to_add, info);
     }
 }
 

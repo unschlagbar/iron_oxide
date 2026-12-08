@@ -1,22 +1,21 @@
-use std::slice;
-
-#[cfg(debug_assertions)]
-use std::any::TypeId;
+use std::io::Cursor;
 
 use pyronyx::vk::{
-    BorderColor, Buffer, BufferUsageFlags, CommandBuffer, CompareOp, DescriptorBufferInfo,
+    self, BorderColor, Buffer, CommandBuffer, CommandPool, CompareOp, DescriptorBufferInfo,
     DescriptorImageInfo, DescriptorPool, DescriptorPoolCreateInfo, DescriptorPoolSize,
-    DescriptorSet, DescriptorSetAllocateInfo, DescriptorSetLayout, DescriptorType, Device, FALSE,
-    Filter, ImageLayout, ImageView, IndexType, PipelineBindPoint, Rect2D, Sampler,
-    SamplerAddressMode, SamplerCreateInfo, SamplerMipmapMode, TRUE, WriteDescriptorSet,
+    DescriptorSet, DescriptorSetAllocateInfo, DescriptorSetLayout, DescriptorType, Device,
+    Extent2D, Extent3D, FALSE, Filter, Format, ImageCreateInfo, ImageLayout, ImageTiling,
+    ImageUsageFlags, ImageView, Rect2D, RenderPass, Sampler, SamplerAddressMode, SamplerCreateInfo,
+    SamplerMipmapMode, TRUE, WriteDescriptorSet,
 };
 
 use crate::{
-    graphics::{
-        CustomDraw, DrawBatch, Material, MemManager, TextureAtlas, VertexDescription, VkBase,
-    },
+    graphics::{CustomDraw, DrawList, Material, MemManager, TextureAtlas, VkBase, VulkanImage},
     primitives::{Matrix4, Vec2},
-    ui::{DrawInfo, materials::MatType},
+    ui::{
+        FontImage, ImageEncoding, Layer,
+        materials::{AtlasInstance, LineInstance, MSDFVertex, ShadowInstance, UiInstance},
+    },
 };
 
 pub const MAX_IMGS: u32 = 3;
@@ -26,12 +25,21 @@ pub const MAX_IMGS: u32 = 3;
 const HOST_VISIBLE_POOL: u64 = 16 << 20;
 /// Device-local memory every texture is sub-allocated from.
 const DEVICE_LOCAL_POOL: u64 = 32 << 20;
+/// Slots in `MemManager::memory_pool`. The host-visible one stays mapped.
+pub const HOST_VISIBLE_SLOT: usize = 0;
+pub const DEVICE_LOCAL_SLOT: usize = 1;
+/// Per [`MatType`], the image set each material binds: 0 for none, otherwise
+/// 1 + its index in `[image_view, msdf_view, atlas_view]` of `create_desc_sets`.
+const UI_MATERIAL_SETS: [usize; 6] = [0, 3, 0, 4, 2, 0];
 
 #[derive(Debug)]
 pub struct Resources {
     pub mem_manager: MemManager,
     pub materials: Vec<Material>,
-    pub draw_batches: Vec<DrawBatch>,
+    /// What the ui tree draws, rebuilt when it is dirty.
+    pub ui: DrawList,
+    /// What the application draws through `Ui::overlay`, rebuilt every frame.
+    pub overlay: DrawList,
 
     pub desc_pool: DescriptorPool,
     pub ubo_set: DescriptorSet,
@@ -44,10 +52,20 @@ pub struct Resources {
 impl Resources {
     pub fn new(base: &VkBase) -> Self {
         let mut mem_manager = MemManager::new(base);
-        mem_manager.allocate_memory(base, mem_manager.host_visible, HOST_VISIBLE_POOL, 0);
-        mem_manager.allocate_memory(base, mem_manager.device_local, DEVICE_LOCAL_POOL, 1);
+        mem_manager.allocate_memory(
+            base,
+            mem_manager.host_visible,
+            HOST_VISIBLE_POOL,
+            HOST_VISIBLE_SLOT,
+        );
+        mem_manager.allocate_memory(
+            base,
+            mem_manager.device_local,
+            DEVICE_LOCAL_POOL,
+            DEVICE_LOCAL_SLOT,
+        );
 
-        mem_manager.map_memory(base, 0, 0, u64::MAX);
+        mem_manager.map_memory(base, HOST_VISIBLE_SLOT, 0, u64::MAX);
 
         let pool_sizes = [
             DescriptorPoolSize {
@@ -117,7 +135,8 @@ impl Resources {
 
         Self {
             mem_manager,
-            draw_batches: Vec::new(),
+            ui: DrawList::new(),
+            overlay: DrawList::new(),
             materials: Vec::new(),
 
             desc_pool,
@@ -129,16 +148,82 @@ impl Resources {
         }
     }
 
+    /// Adds the ui's materials, in [`MatType`] order.
+    pub fn add_ui_materials(
+        &mut self,
+        base: &VkBase,
+        window_size: Extent2D,
+        render_pass: RenderPass,
+        ubo_layout: DescriptorSetLayout,
+        img_layout: DescriptorSetLayout,
+    ) {
+        let ubo = &[ubo_layout];
+        let ubo_img = &[ubo_layout, img_layout];
+        let atlas_vert = include_bytes!("../../spv/ui/atlas_texture.vert.spv").as_ref();
+
+        self.add_mat(Material::new_slang::<UiInstance>(
+            base,
+            window_size,
+            render_pass,
+            ubo,
+            include_bytes!("../../spv/ui/basic.spv"),
+        ));
+        self.add_mat(Material::new::<AtlasInstance>(
+            base,
+            window_size,
+            render_pass,
+            ubo_img,
+            (atlas_vert, include_bytes!("../../spv/ui/bitmap.frag.spv")),
+        ));
+        self.add_mat(Material::new::<ShadowInstance>(
+            base,
+            window_size,
+            render_pass,
+            ubo,
+            (
+                include_bytes!("../../spv/ui/shadow.vert.spv"),
+                include_bytes!("../../spv/ui/shadow.frag.spv"),
+            ),
+        ));
+        self.add_mat(Material::new::<AtlasInstance>(
+            base,
+            window_size,
+            render_pass,
+            ubo_img,
+            (
+                atlas_vert,
+                include_bytes!("../../spv/ui/atlas_texture.frag.spv"),
+            ),
+        ));
+        self.add_mat(Material::new_slang_list::<MSDFVertex>(
+            base,
+            window_size,
+            render_pass,
+            ubo_img,
+            include_bytes!("../../spv/ui/msdf_vert.spv"),
+        ));
+        self.add_mat(Material::new_slang::<LineInstance>(
+            base,
+            window_size,
+            render_pass,
+            ubo,
+            include_bytes!("../../spv/ui/line.spv"),
+        ));
+        debug_assert_eq!(self.materials.len(), UI_MATERIAL_SETS.len());
+    }
+
+    /// Call after [`Resources::add_ui_materials`].
     pub fn create_desc_sets(
         &mut self,
         device: &Device,
-        layouts: &[DescriptorSetLayout],
-        layout_mats: &[usize],
+        ubo_layout: DescriptorSetLayout,
+        img_layout: DescriptorSetLayout,
         uniform_buffer: Buffer,
         image_view: ImageView,
         msdf_view: ImageView,
         atlas_view: ImageView,
     ) {
+        let layouts = [ubo_layout, img_layout, img_layout, img_layout];
         let allocate_info = DescriptorSetAllocateInfo {
             descriptor_pool: self.desc_pool,
             descriptor_set_count: layouts.len() as u32,
@@ -153,9 +238,9 @@ impl Resources {
 
         self.ubo_set = sets[0];
 
-        debug_assert_eq!(self.materials.len(), layout_mats.len());
+        debug_assert_eq!(self.materials.len(), UI_MATERIAL_SETS.len());
 
-        for (mat, &set) in self.materials.iter_mut().zip(layout_mats) {
+        for (mat, &set) in self.materials.iter_mut().zip(&UI_MATERIAL_SETS) {
             if set != 0 {
                 mat.desc_set = sets[set - 1];
             }
@@ -231,382 +316,111 @@ impl Resources {
         self.materials.push(material);
     }
 
-    pub fn add<T: VertexDescription>(&mut self, mat_type: MatType, to_add: T, info: &DrawInfo) {
-        if to_add.is_visible() {
-            self.add_slice(mat_type, &[to_add], info);
-        }
-    }
-
-    /// The earliest batch an item at `info.z_index` can join: every batch drawn
-    /// after it must lie strictly above the item, or it would cover the item.
-    fn find_batch(&self, mat_type: MatType, info: &DrawInfo) -> Option<usize> {
-        let mut found = None;
-        for (i, b) in self.draw_batches.iter().enumerate().rev() {
-            if b.mat_type == mat_type && b.clip == info.clip && b.custom.is_none() {
-                found = Some(i);
-            }
-            if b.z_index <= info.z_index {
-                break;
-            }
-        }
-        found
-    }
-
-    pub fn batch_data<'a, T: VertexDescription>(
-        &'a mut self,
-        mat_type: MatType,
-        info: &DrawInfo,
-    ) -> Batch<'a> {
-        #[cfg(debug_assertions)]
-        assert_eq!(
-            self.materials[mat_type as usize].instance_type,
-            TypeId::of::<T>()
-        );
-
-        if let Some(idx) = self.find_batch(mat_type, info) {
-            let batch = &mut self.draw_batches[idx];
-            batch.z_index = batch.z_index.min(info.z_index);
-            batch.z_end = batch.z_end.max(info.z_index);
-            Batch {
-                instance_data: &mut batch.instance_data,
-                vertex_data: &mut batch.vertex_data,
-                index_data: &mut batch.index_data,
-                index_count: &mut batch.index_count,
-            }
-        } else {
-            let batch = self.draw_batches.push_mut(DrawBatch {
-                clip: info.clip,
-                custom: None,
-                mat_type,
-                instance_data: Vec::new(),
-                vertex_data: Vec::new(),
-                index_data: Vec::new(),
-                size: 0,
-                offset: 0,
-                z_index: info.z_index,
-                z_end: info.z_index,
-                first_index: 0,
-                index_count: 0,
-            });
-            Batch {
-                instance_data: &mut batch.instance_data,
-                vertex_data: &mut batch.vertex_data,
-                index_data: &mut batch.index_data,
-                index_count: &mut batch.index_count,
-            }
-        }
-    }
-
-    pub fn add_slice<T: VertexDescription>(
-        &mut self,
-        mat_type: MatType,
-        slice: &[T],
-        info: &DrawInfo,
-    ) {
-        #[cfg(debug_assertions)]
-        assert_eq!(
-            self.materials[mat_type as usize].instance_type,
-            TypeId::of::<T>()
-        );
-
-        let to_add = slice.as_ptr() as *const u8;
-        let other = unsafe { slice::from_raw_parts(to_add, size_of_val(slice)) };
-
-        if let Some(idx) = self.find_batch(mat_type, info) {
-            let batch = &mut self.draw_batches[idx];
-            batch.z_index = batch.z_index.min(info.z_index);
-            batch.z_end = batch.z_end.max(info.z_index);
-            batch.instance_data.extend_from_slice(other);
-        } else {
-            let mut instance_data = Vec::new();
-            instance_data.extend_from_slice(other);
-
-            self.draw_batches.push(DrawBatch {
-                clip: info.clip,
-                custom: None,
-                mat_type,
-                instance_data,
-                vertex_data: Vec::new(),
-                index_data: Vec::new(),
-                size: 0,
-                offset: 0,
-                z_index: info.z_index,
-                z_end: info.z_index,
-                first_index: 0,
-                index_count: 0,
-            });
-        }
-    }
-
-    /// Reserves a place in the draw order for something the application draws
-    /// itself. Nothing is batched: the marker only records where in the order
-    /// the callback runs, so a canvas is painted over what the ui drew before
-    /// it and under what it draws after.
-    pub fn mark(&mut self, id: u16, area: Rect2D, info: &DrawInfo) {
-        self.draw_batches.push(DrawBatch {
-            clip: info.clip,
-            custom: Some(CustomDraw {
-                id,
-                area,
-                clip: info.clip.unwrap_or(area),
-            }),
-            mat_type: MatType::Basic,
-            instance_data: Vec::new(),
-            vertex_data: Vec::new(),
-            index_data: Vec::new(),
-            size: 0,
-            offset: 0,
-            // Nothing may be merged across the marker.
-            z_index: i16::MIN,
-            z_end: info.z_index,
-            first_index: 0,
-            index_count: 0,
-        });
-    }
-
-    pub fn upload(&mut self, base: &VkBase, start: usize) {
-        self.mem_manager.destroy_buffers(base, start);
-
-        for (i, mat) in self.materials.iter_mut().enumerate() {
-            let stride = mat.stride;
-            let mut instance_capacity = 0;
-            let mut vertex_capacity = 0;
-            let mut index_capacity = 0;
-
-            // 1. Kapazitäten berechnen + instanced-Offsets setzen
-            for batch in self
-                .draw_batches
-                .iter_mut()
-                .filter(|x| x.mat_type as usize == i)
-            {
-                batch.offset = (instance_capacity / stride) as u32;
-                batch.size = (batch.instance_data.len() / stride) as u32;
-
-                instance_capacity += batch.instance_data.len();
-                vertex_capacity += batch.vertex_data.len();
-                index_capacity += batch.index_data.len();
-            }
-
-            if instance_capacity == 0 && vertex_capacity == 0 && index_capacity == 0 {
-                continue;
-            }
-
-            let mut instance_buf = Vec::with_capacity(instance_capacity);
-            let mut vertex_buf = Vec::with_capacity(vertex_capacity);
-            let mut index_buf = Vec::with_capacity(index_capacity);
-            let mut current_vertex_count = 0;
-
-            // 2. Daten sammeln + Indices offsetten
-            for batch in self
-                .draw_batches
-                .iter_mut()
-                .filter(|x| x.mat_type as usize == i)
-            {
-                instance_buf.extend_from_slice(&batch.instance_data);
-
-                let num_vertices_this = if mat.stride == 0 {
-                    0
-                } else {
-                    (batch.vertex_data.len() as u32) / mat.stride as u32
-                };
-
-                let index_start = index_buf.len() as u32;
-                for &idx in &batch.index_data {
-                    index_buf.push(idx + current_vertex_count);
-                }
-                batch.first_index = index_start;
-                batch.index_count = batch.index_data.len() as u32;
-
-                vertex_buf.extend_from_slice(&batch.vertex_data);
-                current_vertex_count += num_vertices_this;
-            }
-
-            // 3. Instance-Buffer (altes Verhalten)
-            if instance_capacity > 0 {
-                let (buffer, _) = self.mem_manager.create_buffer(
-                    base,
-                    0,
-                    instance_capacity as u64,
-                    BufferUsageFlags::VertexBuffer,
-                );
-                mat.instance_buffer = buffer;
-
-                let offset = self.mem_manager.buffers.last().unwrap().offset as usize;
-                let mem = &self.mem_manager.memory_pool[0];
-                let dest = mem.get_ptr(offset);
-                unsafe {
-                    instance_buf
-                        .as_ptr()
-                        .copy_to_nonoverlapping(dest, instance_buf.len());
-                }
-            }
-
-            // 4. Vertex-Buffer
-            if vertex_capacity > 0 {
-                let (buffer, _) = self.mem_manager.create_buffer(
-                    base,
-                    0,
-                    vertex_capacity as u64,
-                    BufferUsageFlags::VertexBuffer,
-                );
-                mat.vertex_buffer = buffer;
-
-                let offset = self.mem_manager.buffers.last().unwrap().offset as usize;
-                let mem = &self.mem_manager.memory_pool[0];
-                let dest = mem.get_ptr(offset);
-                unsafe {
-                    vertex_buf
-                        .as_ptr()
-                        .copy_to_nonoverlapping(dest, vertex_buf.len());
-                }
-            }
-
-            // 5. Index-Buffer
-            if index_capacity > 0 {
-                let (buffer, _) = self.mem_manager.create_buffer(
-                    base,
-                    0,
-                    index_capacity as u64 * 4,
-                    BufferUsageFlags::IndexBuffer,
-                );
-                mat.index_buffer = buffer;
-
-                let offset = self.mem_manager.buffers.last().unwrap().offset as usize;
-                let mem = &self.mem_manager.memory_pool[0];
-                let dest = mem.get_ptr(offset);
-                unsafe {
-                    let src = index_buf.as_ptr() as *const u8;
-                    let len = index_buf.len() * 4;
-                    src.copy_to_nonoverlapping(dest, len);
-                }
-            }
-        }
-    }
-
+    /// Records the ui.
     pub fn draw(&self, cmd: CommandBuffer, clip: Rect2D) {
         self.draw_with(cmd, clip, &mut |_| {});
     }
 
-    /// The same, with a callback for every rectangle a `Canvas` reserved. The
-    /// callback owns the command buffer while it runs and may bind whatever it
-    /// likes; the scissor and the shared descriptor set are put back afterwards,
-    /// so it does not have to clean up after itself.
+    /// Records the ui with the overlay between its base layer and the layers
+    /// above. See [`DrawList::draw`].
     pub fn draw_with(&self, cmd: CommandBuffer, clip: Rect2D, custom: &mut dyn FnMut(CustomDraw)) {
-        if self.draw_batches.is_empty() {
-            return;
-        }
-
-        let mut current_scissor: Option<Rect2D> = None;
-
-        for batch in &self.draw_batches {
-            if let Some(area) = batch.custom {
-                custom(area);
-
-                // The callback bound its own pipeline and set its own scissor,
-                // and a pipeline layout it does not share invalidates set 0.
-                cmd.bind_descriptor_sets(
-                    PipelineBindPoint::Graphics,
-                    self.materials[0].pipeline.layout,
-                    0,
-                    &[self.ubo_set],
-                    &[],
-                );
-                current_scissor = None;
-                cmd.set_scissor(0, &[clip]);
-                continue;
-            }
-
-            let mat = &self.materials[batch.mat_type as usize];
-
-            if mat.desc_set != DescriptorSet::null() {
-                cmd.bind_descriptor_sets(
-                    PipelineBindPoint::Graphics,
-                    mat.pipeline.layout,
-                    1,
-                    &[mat.desc_set],
-                    &[],
-                );
-            }
-            cmd.bind_pipeline(PipelineBindPoint::Graphics, mat.pipeline.this);
-
-            // ── Scissor sauber managen ─────────────────────────────────────
-            let desired_scissor = batch.clip;
-
-            if desired_scissor != current_scissor {
-                if let Some(sc) = desired_scissor {
-                    cmd.set_scissor(0, &[sc]);
-                } else {
-                    cmd.set_scissor(0, &[clip]); // volle Viewport zurücksetzen
-                }
-                current_scissor = desired_scissor;
-            }
-
-            // ── INDEXED DRAWING (neu) ─────────────────────────────────────
-            if batch.index_count > 0 && mat.index_buffer != Buffer::null() {
-                if mat.vertex_buffer != Buffer::null() {
-                    cmd.bind_vertex_buffers(0, &[mat.vertex_buffer], &[0]);
-                }
-                cmd.bind_index_buffer(mat.index_buffer, 0, IndexType::Uint32);
-                cmd.draw_indexed(batch.index_count, 1, batch.first_index, 0, 0);
-            }
-            // ── INSTANCED DRAWING (altes Verhalten) ───────────────────────
-            else if mat.instance_buffer != Buffer::null() {
-                cmd.bind_vertex_buffers(0, &[mat.instance_buffer], &[0]);
-                cmd.draw(4, batch.size, 0, batch.offset);
-            }
-        }
+        let (materials, set) = (&self.materials, self.ubo_set);
+        self.ui
+            .draw(cmd, clip, materials, set, Layer::Base..=Layer::Base, custom);
+        self.overlay
+            .draw(cmd, clip, materials, set, Layer::Base..=Layer::Drag, custom);
+        self.ui.draw(
+            cmd,
+            clip,
+            materials,
+            set,
+            Layer::Overlay..=Layer::Drag,
+            custom,
+        );
     }
 
-    pub fn clear_batches(&mut self) {
-        self.draw_batches.clear();
+    pub fn upload_font_atlas(
+        &mut self,
+        base: &VkBase,
+        cmd_pool: CommandPool,
+        atlas: &FontImage,
+    ) -> VulkanImage {
+        assert_eq!(
+            atlas.encoding,
+            ImageEncoding::Png,
+            "font atlas must be png encoded"
+        );
+        let mut decoder = png::Decoder::new(Cursor::new(atlas.data));
+        // The arfont checksum already covers every byte of the png.
+        decoder.ignore_checksums(true);
+        let mut reader = decoder.read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+
+        // R8G8B8 has no optimal-tiling support on most GPUs, so 24 bit pixels
+        // get expanded to RGBA with an opaque alpha channel.
+        let format = match info.color_type {
+            png::ColorType::Rgba => Format::R8G8B8A8Unorm,
+            png::ColorType::Rgb => {
+                let mut rgba = vec![255; (info.width * info.height) as usize * 4];
+                for (dst, src) in rgba
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(buf.as_chunks::<3>().0)
+                {
+                    dst[..3].copy_from_slice(src);
+                }
+                buf = rgba;
+                Format::R8G8B8A8Unorm
+            }
+            png::ColorType::Grayscale => Format::R8Unorm,
+            other => panic!("unsupported font atlas color type {other:?}"),
+        };
+
+        let create_info = ImageCreateInfo {
+            image_type: vk::ImageType::Type2D,
+            format,
+            extent: Extent3D {
+                width: info.width,
+                height: info.height,
+                depth: 1,
+            },
+            mip_levels: 1,
+            array_layers: 1,
+            samples: vk::SampleCountFlags::Type1,
+            tiling: ImageTiling::Optimal,
+            usage: ImageUsageFlags::TransferDst | ImageUsageFlags::Sampled,
+            ..Default::default()
+        };
+
+        let mut image = VulkanImage::create(base, &create_info);
+        self.mem_manager.upload_image(
+            base,
+            DEVICE_LOCAL_SLOT,
+            cmd_pool,
+            &mut image,
+            ImageLayout::ShaderReadOnlyOptimal,
+            &buf,
+        );
+        image.create_view(base);
+        image
     }
 
+    /// The rectangles `Canvas` elements reserved in the last `Ui::update`, in
+    /// draw order.
     pub fn destroy(&mut self, base: &VkBase) {
         for mat in &mut self.materials {
             mat.destroy(&base.device);
         }
 
+        self.ui.destroy(base);
+        self.overlay.destroy(base);
         self.texture_atlas.destroy(&base.device);
         self.mem_manager.destroy(base);
 
         base.device.destroy_sampler(self.sampler, None);
         base.device.destroy_sampler(self.sampler_smooth, None);
         base.device.destroy_descriptor_pool(self.desc_pool, None);
-    }
-}
-
-pub struct Batch<'a> {
-    instance_data: &'a mut Vec<u8>,
-    vertex_data: &'a mut Vec<u8>,
-    index_data: &'a mut Vec<u32>,
-    index_count: &'a mut u32,
-}
-
-impl<'a> Batch<'a> {
-    pub fn reserve_instance(&mut self, additional: usize) {
-        self.instance_data.reserve(additional);
-    }
-    pub fn push_vertex<T: VertexDescription>(&mut self, value: &T) {
-        let slice =
-            unsafe { slice::from_raw_parts(value as *const T as *const u8, size_of_val(value)) };
-        self.vertex_data.extend_from_slice(slice);
-    }
-    pub fn push_instance<T: VertexDescription>(&mut self, value: &T) {
-        let slice =
-            unsafe { slice::from_raw_parts(value as *const T as *const u8, size_of_val(value)) };
-        self.instance_data.extend_from_slice(slice);
-    }
-    pub fn push_rect<T: VertexDescription>(&mut self, value: &[T; 4]) {
-        let slice =
-            unsafe { slice::from_raw_parts(value.as_ptr() as *const u8, size_of_val(value)) };
-        self.vertex_data.extend_from_slice(slice);
-
-        let len = *self.index_count;
-        self.index_data.extend_from_slice(&[len, len + 1, len + 2]);
-
-        self.index_data
-            .extend_from_slice(&[len + 1, len + 2, len + 3]);
-
-        *self.index_count += 4;
     }
 }

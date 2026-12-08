@@ -7,11 +7,11 @@ use std::{
 use pyronyx::vk::Rect2D;
 use winit::{event::KeyEvent, window::CursorIcon};
 
-use super::{BuildContext, Text, Ui, UiEvent, system::InputResult};
+use super::{BuildContext, Layer, Text, Ui, UiEvent, system::InputResult};
 use crate::{
-    graphics::{Resources, formats::RGBA},
+    graphics::{Resources, formats::RGBA, intersect},
     primitives::Vec2,
-    ui::{Font, TextInput, UiRef, build_context::BuildPass, widget::Widget},
+    ui::{Font, TextInput, Theme, Tooltip, UiRef, build_context::BuildPass, widget::Widget},
 };
 
 /// A node in the UI tree. Owns its children and the boxed widget that drives behavior.
@@ -28,6 +28,7 @@ pub struct UiElement {
     pub childs: Vec<Self>,
     /// Written once after the element is placed in the tree; null if the caller does not need a ref.
     pub id_ptr: *mut Option<UiRef>,
+    pub tooltip: Option<Box<Tooltip>>,
     pub(crate) widget: Box<dyn Widget>,
 }
 
@@ -138,6 +139,9 @@ impl UiElement {
 
         let element = UiRef::new(self);
         self.widget.draw_data(element, resources, &mut inner_info);
+        if let Some((pos, size)) = self.widget.child_clip(self) {
+            inner_info.clip(pos, size);
+        }
 
         for child in &mut self.childs {
             child.get_draw_data(resources, inner_info);
@@ -173,10 +177,36 @@ impl UiElement {
         }
     }
 
+    pub fn layer(&self) -> Layer {
+        Layer::of_z(self.z_index)
+    }
+
     pub fn is_in(&self, pos: Vec2<i16>) -> bool {
-        let pos = Vec2::new(pos.x as f32, pos.y as f32);
-        let self_size = self.size.into_f32();
-        self.pos <= pos && self.pos.x + self_size.x >= pos.x && self.pos.y + self_size.y >= pos.y
+        contains(self.pos, self.size.into_f32(), pos)
+    }
+
+    /// Whether this element is `ancestor` or lies inside it.
+    pub fn is_inside(&self, ancestor: usize) -> bool {
+        let mut at = Some(UiRef::new_ref(self));
+        while let Some(element) = at {
+            if element.id == ancestor {
+                return true;
+            }
+            at = element.parent;
+        }
+        false
+    }
+
+    /// The clip its ancestors put on it, as `DrawInfo::clip` would build it.
+    pub(crate) fn clip_from_ancestors(&self, info: &mut DrawInfo) {
+        let mut at = self.parent;
+        while let Some(parent) = at {
+            let parent = parent.as_ref();
+            if let Some((pos, size)) = parent.widget.child_clip(parent) {
+                info.clip(pos, size);
+            }
+            at = parent.parent;
+        }
     }
 
     pub fn get_text(&self) -> Option<&str> {
@@ -200,9 +230,15 @@ impl UiElement {
         }
 
         if self.is_in(ui.cursor_pos) {
-            for child in &mut self.childs {
-                if child.update_hover(ui) == InputResult::New {
-                    return InputResult::New;
+            let in_clip = self
+                .widget
+                .child_clip(self)
+                .is_none_or(|(pos, size)| contains(pos, size, ui.cursor_pos));
+            if in_clip {
+                for child in &mut self.childs {
+                    if child.update_hover(ui) == InputResult::New {
+                        return InputResult::New;
+                    }
                 }
             }
 
@@ -293,7 +329,7 @@ impl UiElement {
     pub(crate) fn remove_residue(&self, ui: &mut Ui) {
         #[cfg(ui_ref_check)]
         super::ref_check::unregister(self.uid);
-        ui.remove_tick(self.id);
+        ui.cancel(self.id);
         if ui.selection.check_removed(self.id) {
             ui.cursor_icon = CursorIcon::Default;
         }
@@ -306,7 +342,7 @@ impl UiElement {
     pub(crate) fn update_ptrs(&mut self, ui: &mut Ui) {
         #[cfg(ui_ref_check)]
         super::ref_check::register(self);
-        ui.update_tick_ptrs(UiRef::new(self));
+        ui.update_timer_ptr(UiRef::new(self));
         ui.selection.update_ptr(UiRef::new(self));
 
         let element = UiRef::new(self);
@@ -395,7 +431,15 @@ impl UiElement {
             widget: Box::new(widget),
             id_ptr,
             z_index: 0,
+            tooltip: None,
         }
+    }
+
+    /// Shows `text`, and the `shortcut` that does the same, when the pointer
+    /// rests on this element; `shortcut` may be empty.
+    pub fn with_tooltip(mut self, text: &'static str, shortcut: &'static str) -> Self {
+        self.tooltip = Some(Box::new(Tooltip { text, shortcut }));
+        self
     }
 
     pub fn disable(&mut self) {
@@ -405,6 +449,11 @@ impl UiElement {
     pub fn enable(&mut self) {
         self.flags.remove(ElementFlags::Disabled);
     }
+}
+
+fn contains(pos: Vec2<f32>, size: Vec2<f32>, point: Vec2<i16>) -> bool {
+    let point = point.into_f32();
+    pos <= point && pos.x + size.x >= point.x && pos.y + size.y >= point.y
 }
 
 impl Index<usize> for UiElement {
@@ -450,6 +499,7 @@ pub struct DrawInfo<'a> {
     pub z_start: i16,
     pub z_end: i16,
     pub font: &'a Font,
+    pub theme: &'a Theme,
     /// The opaque fill the element sits on, or ZERO when unknown.
     pub bg: RGBA,
 }
@@ -463,6 +513,7 @@ impl<'a> DrawInfo<'a> {
             z_start: self.z_start,
             z_end: self.z_end,
             font: self.font,
+            theme: self.theme,
             bg: self.bg,
         }
     }
@@ -478,10 +529,18 @@ impl<'a> DrawInfo<'a> {
         if skip { RGBA::ZERO } else { color }
     }
 
+    /// Clips to the rectangle, within the clip already in place.
     pub fn clip(&mut self, offset: Vec2<f32>, extent: Vec2<f32>) {
-        self.clip = Some(Rect2D {
+        let rect = Rect2D {
             offset: offset.into(),
             extent: extent.into(),
+        };
+        self.clip = Some(match self.clip {
+            Some(outer) => intersect(outer, rect).unwrap_or(Rect2D {
+                offset: rect.offset,
+                extent: Default::default(),
+            }),
+            None => rect,
         });
     }
 }

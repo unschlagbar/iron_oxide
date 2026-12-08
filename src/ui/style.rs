@@ -1,5 +1,24 @@
 use super::UiUnit;
-use crate::{graphics::formats::RGBA, primitives::Vec2, ui::BuildContext};
+use crate::{
+    graphics::formats::RGBA,
+    primitives::Vec2,
+    ui::{BuildContext, materials::ShadowInstance},
+};
+
+/// A line `logical` pixels wide, in whole physical pixels: never thinner than
+/// one unless it is zero, so a hairline survives every scale.
+pub(crate) fn line_px(logical: f32, scale: f32) -> f32 {
+    if logical <= 0.0 {
+        0.0
+    } else {
+        (logical * scale).round().max(1.0)
+    }
+}
+
+/// A border given per side in logical pixels, in physical pixels.
+pub(crate) fn border_px(border: [u8; 4], scale: f32) -> [u8; 4] {
+    border.map(|width| line_px(width as f32, scale) as u8)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UiRect<T = UiUnit> {
@@ -157,6 +176,7 @@ pub enum FlexAxis {
     Horizontal,
 }
 
+/// Offset and blur in logical pixels.
 #[derive(Debug)]
 pub struct Shadow {
     pub offset: Vec2<i16>,
@@ -170,6 +190,24 @@ impl Shadow {
             offset: Vec2::new(0, 0),
             blur,
             color,
+        }
+    }
+
+    /// The shadow of a box at `pos` with `size` and `corner`, all physical.
+    pub fn instance(
+        &self,
+        pos: Vec2<i16>,
+        size: Vec2<i16>,
+        corner: u16,
+        scale: f32,
+    ) -> ShadowInstance {
+        let px = |logical: i16| (logical as f32 * scale).round() as i16;
+        ShadowInstance {
+            color: self.color,
+            pos: pos + Vec2::new(px(self.offset.x), px(self.offset.y)),
+            size,
+            blur: (self.blur as f32 * scale).round() as u16,
+            corner,
         }
     }
 }

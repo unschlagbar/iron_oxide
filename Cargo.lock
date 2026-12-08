@@ -657,6 +657,7 @@ dependencies = [
  "rand",
  "ring",
  "sha1_smol",
+ "windows-sys 0.52.0",
  "winit",
  "zip",
 ]

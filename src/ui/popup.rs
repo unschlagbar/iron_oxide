@@ -1,0 +1,378 @@
+//! Roots that float above the panels and close on their own: menus and
+//! tooltips.
+//!
+//! Opening or closing one adds or removes a root, which moves the other roots
+//! in memory, and a menu closes from inside its own handler. So changes are
+//! queued and applied once the input that caused them is done
+//! ([`Ui::settle_popups`]).
+
+use std::{
+    ptr,
+    time::{Duration, Instant},
+};
+
+use crate::{
+    graphics::{Resources, formats::RGBA},
+    primitives::Vec2,
+    ui::{
+        BuildContext, DrawInfo, ElementFlags, FontSize, Layer, Ui, UiElement, UiRef,
+        materials::MSDFVertex,
+        menu::{MenuEntry, MenuOwner, MenuPanel},
+        text_layout::TextLayout,
+        tooltip::TooltipPanel,
+    },
+};
+
+/// How long the pointer rests on an element before its tooltip shows.
+pub const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
+/// Moving on to the next element soon after a tooltip closed shows its
+/// tooltip after this instead: the user is reading along the toolbar.
+const TOOLTIP_FOLLOW: Duration = Duration::from_millis(80);
+const TOOLTIP_FOLLOW_WINDOW: Duration = Duration::from_millis(400);
+
+#[derive(Default)]
+pub(crate) struct Popups {
+    /// The ids of the open menu panels, outermost first.
+    menus: Vec<usize>,
+    pending: Vec<PopupOp>,
+    tooltip: TooltipState,
+}
+
+enum PopupOp {
+    /// Replaces the menus from `depth` on with `panel`.
+    OpenMenu {
+        panel: UiElement,
+        depth: usize,
+    },
+    CloseMenus {
+        depth: usize,
+    },
+    ShowTooltip(UiElement),
+    HideTooltip,
+}
+
+#[derive(Default)]
+struct TooltipState {
+    /// The element whose tooltip is waiting or shown.
+    owner: Option<usize>,
+    due: Option<Instant>,
+    shown: Option<usize>,
+    hidden_at: Option<Instant>,
+}
+
+/// Text shown when the pointer rests on an element; see
+/// [`UiElement::with_tooltip`].
+#[derive(Clone, Debug)]
+pub struct Tooltip {
+    pub text: &'static str,
+    /// The key that does the same, shown dimmed beside the text.
+    pub shortcut: &'static str,
+}
+
+/// Where a popup goes: beside `pos`/`size`, flipped to the other side when it
+/// does not fit, and kept inside the window.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Anchor {
+    pub pos: Vec2<f32>,
+    pub size: Vec2<f32>,
+    pub side: Side,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Side {
+    Below,
+    Right,
+}
+
+impl Anchor {
+    pub fn below(pos: Vec2<f32>, size: Vec2<f32>) -> Self {
+        Self {
+            pos,
+            size,
+            side: Side::Below,
+        }
+    }
+
+    /// The top left corner of a popup of `size` in a window of `window`.
+    pub fn place(&self, size: Vec2<f32>, window: Vec2<f32>) -> Vec2<f32> {
+        let (mut x, mut y) = match self.side {
+            Side::Below => {
+                let below = self.pos.y + self.size.y;
+                let y = if below + size.y > window.y && self.pos.y - size.y >= 0.0 {
+                    self.pos.y - size.y
+                } else {
+                    below
+                };
+                (self.pos.x, y)
+            }
+            Side::Right => {
+                let right = self.pos.x + self.size.x;
+                let x = if right + size.x > window.x && self.pos.x - size.x >= 0.0 {
+                    self.pos.x - size.x
+                } else {
+                    right
+                };
+                (x, self.pos.y)
+            }
+        };
+        x = x.min(window.x - size.x).max(0.0);
+        y = y.min(window.y - size.y).max(0.0);
+        Vec2::new(x.round(), y.round())
+    }
+}
+
+/// A label with an optional shortcut beside it: a menu row or a tooltip.
+pub(crate) struct LabelRow {
+    pub label: TextLayout,
+    pub shortcut: TextLayout,
+}
+
+impl LabelRow {
+    pub fn new(font_size: FontSize) -> Self {
+        let layout = || TextLayout {
+            font_size,
+            ..Default::default()
+        };
+        Self {
+            label: layout(),
+            shortcut: layout(),
+        }
+    }
+
+    pub fn build(&mut self, label: &str, shortcut: &str, ctx: &mut BuildContext) {
+        build_text(&mut self.label, label, ctx);
+        build_text(&mut self.shortcut, shortcut, ctx);
+    }
+
+    pub fn height(&self) -> f32 {
+        self.label.line_height
+    }
+
+    /// Draws the label from `left` and the shortcut ending at `right`, both
+    /// centred on the row from `top`, `height` high.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &self,
+        resources: &mut Resources,
+        info: &DrawInfo,
+        left: f32,
+        right: f32,
+        top: f32,
+        height: f32,
+        colors: (RGBA, RGBA),
+    ) {
+        let font = self.label.font(info.font);
+        let mut batch = resources.ui.batch_data::<MSDFVertex>(font.material(), info);
+        let y = |layout: &TextLayout| (top + (height - layout.size.y) * 0.5).round();
+        self.label
+            .push_glyphs(&mut batch, font, Vec2::new(left, y(&self.label)), |_| {
+                colors.0
+            });
+        let x = right - self.shortcut.size.x;
+        self.shortcut
+            .push_glyphs(&mut batch, font, Vec2::new(x, y(&self.shortcut)), |_| {
+                colors.1
+            });
+    }
+}
+
+/// Lays `text` out unless the glyphs standing already are its layout.
+pub(crate) fn build_text(layout: &mut TextLayout, text: &str, ctx: &mut BuildContext) {
+    if !layout.is_current(text, ctx) || layout.built_len == 0 {
+        layout.build(text, ctx);
+    }
+}
+
+impl Ui {
+    /// Opens a context menu at `at`, in physical pixels, replacing any open
+    /// menu. Choosing an item sends `UiEvent::Menu` with the item's id and
+    /// `message`; a click outside, or Esc, closes it.
+    pub fn open_menu(&mut self, entries: Vec<MenuEntry>, at: Vec2<f32>, message: u16) {
+        let panel = MenuPanel::new(
+            entries,
+            Anchor::below(at, Vec2::zero()),
+            0,
+            MenuOwner::App { message },
+            0.0,
+        );
+        self.queue_menu(panel, 0);
+    }
+
+    pub fn close_menus(&mut self) {
+        self.close_menus_from(0);
+    }
+
+    pub fn menu_open(&self) -> bool {
+        !self.popups.menus.is_empty()
+    }
+
+    pub(crate) fn queue_menu(&mut self, panel: MenuPanel, depth: usize) {
+        self.popups.pending.push(PopupOp::OpenMenu {
+            panel: UiElement::from_raw(
+                "",
+                ElementFlags::empty(),
+                ptr::null_mut(),
+                Vec::new(),
+                panel,
+            ),
+            depth,
+        });
+        self.layout_changed();
+    }
+
+    pub(crate) fn close_menus_from(&mut self, depth: usize) {
+        self.popups.pending.push(PopupOp::CloseMenus { depth });
+        self.layout_changed();
+    }
+
+    /// The panel of the innermost open menu.
+    pub(crate) fn top_menu(&mut self) -> Option<UiRef> {
+        let id = *self.popups.menus.last()?;
+        self.root(id)
+    }
+
+    pub(crate) fn menu_at(&mut self, depth: usize) -> Option<UiRef> {
+        let id = *self.popups.menus.get(depth)?;
+        self.root(id)
+    }
+
+    /// Whether the hovered element belongs to an open menu.
+    pub(crate) fn hovering_menu(&self) -> bool {
+        let Some(hovered) = &self.selection.hovered else {
+            return false;
+        };
+        let mut root = hovered.as_ui_ref();
+        while let Some(parent) = root.parent {
+            root = parent;
+        }
+        self.popups.menus.contains(&root.id)
+    }
+
+    fn root(&mut self, id: usize) -> Option<UiRef> {
+        self.elements
+            .iter_mut()
+            .find(|e| e.id == id)
+            .map(UiRef::new)
+    }
+
+    /// Applies the queued popup changes. Runs after each input, after due
+    /// timers, and before a frame's layout.
+    pub(crate) fn settle_popups(&mut self) {
+        if self.popups.pending.is_empty() {
+            return;
+        }
+        let mut ops = std::mem::take(&mut self.popups.pending);
+        for op in ops.drain(..) {
+            match op {
+                PopupOp::OpenMenu { panel, depth } => {
+                    self.remove_menus(depth);
+                    let panel = self.add_child_to_root(panel, Layer::Popup);
+                    self.popups.menus.push(panel.id);
+                }
+                PopupOp::CloseMenus { depth } => self.remove_menus(depth),
+                PopupOp::ShowTooltip(panel) => {
+                    self.remove_tooltip();
+                    let panel = self.add_child_to_root(panel, Layer::Tooltip);
+                    self.popups.tooltip.shown = Some(panel.id);
+                }
+                PopupOp::HideTooltip => self.remove_tooltip(),
+            }
+        }
+        // Handed back for its capacity.
+        self.popups.pending = ops;
+    }
+
+    fn remove_menus(&mut self, depth: usize) {
+        if self.popups.menus.len() <= depth {
+            return;
+        }
+        while self.popups.menus.len() > depth {
+            let id = self.popups.menus.pop().unwrap();
+            self.remove_element(id);
+        }
+        if let Some(mut parent) = depth.checked_sub(1).and_then(|d| self.menu_at(d)) {
+            unsafe { parent.as_mut() }
+                .downcast_mut::<MenuPanel>()
+                .submenu_closed();
+        }
+        self.recheck_hover = true;
+        self.layout_changed();
+    }
+
+    fn remove_tooltip(&mut self) {
+        if let Some(id) = self.popups.tooltip.shown.take() {
+            self.remove_element(id);
+            self.layout_changed();
+        }
+    }
+
+    /// The hover moved to `hovered`: its tooltip, or its nearest ancestor's,
+    /// starts waiting, and a tooltip shown for another element closes.
+    pub(crate) fn tooltip_hover(&mut self, hovered: Option<UiRef>) {
+        let mut owner = hovered;
+        while let Some(element) = owner
+            && element.tooltip.is_none()
+        {
+            owner = element.parent;
+        }
+        let owner = owner.map(|o| o.id);
+        let state = &mut self.popups.tooltip;
+        if owner == state.owner {
+            return;
+        }
+        let now = Instant::now();
+        let following = state
+            .hidden_at
+            .is_some_and(|at| now.duration_since(at) < TOOLTIP_FOLLOW_WINDOW);
+        self.hide_tooltip();
+        let state = &mut self.popups.tooltip;
+        state.owner = owner;
+        let delay = if following {
+            TOOLTIP_FOLLOW
+        } else {
+            self.tooltip_delay
+        };
+        state.due = owner.map(|_| now + delay);
+    }
+
+    /// Closes the tooltip, and keeps a waiting one from showing until the
+    /// hover moves on.
+    pub(crate) fn hide_tooltip(&mut self) {
+        let state = &mut self.popups.tooltip;
+        state.due = None;
+        if state.shown.is_some() {
+            state.hidden_at = Some(Instant::now());
+            self.popups.pending.push(PopupOp::HideTooltip);
+            self.layout_changed();
+        }
+    }
+
+    pub(crate) fn tooltip_due(&self) -> Option<Instant> {
+        self.popups.tooltip.due
+    }
+
+    /// Shows the waiting tooltip if it is due.
+    pub(crate) fn run_tooltip(&mut self, now: Instant) {
+        let state = &mut self.popups.tooltip;
+        if state.due.is_none_or(|due| due > now) {
+            return;
+        }
+        state.due = None;
+        let Some(owner) = state.owner.and_then(|id| self.get_element(id)) else {
+            return;
+        };
+        let Some(tooltip) = owner.tooltip.as_deref().cloned() else {
+            return;
+        };
+        let panel = TooltipPanel::new(tooltip, self.cursor_pos.into_f32(), self.scale_factor);
+        // Under the pointer, it must not take the hover from its owner.
+        let flags = ElementFlags::Transparent;
+        let panel = UiElement::from_raw("", flags, ptr::null_mut(), Vec::new(), panel);
+        self.popups.pending.push(PopupOp::ShowTooltip(panel));
+        self.layout_changed();
+    }
+
+    pub(crate) fn clear_popups(&mut self) {
+        self.popups = Popups::default();
+    }
+}

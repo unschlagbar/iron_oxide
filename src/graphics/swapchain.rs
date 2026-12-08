@@ -115,24 +115,33 @@ impl Swapchain {
         }
     }
 
-    pub fn update_caps(&mut self, base: &VkBase, size: vk::Extent2D) {
+    /// Reads the surface's current size and limits. Fails with
+    /// `SurfaceLostKHR` when the surface is gone.
+    pub fn update_caps(&mut self, base: &VkBase, size: vk::Extent2D) -> Result<(), vk::Error> {
         self.capabilities = base
             .physical_device
-            .get_surface_capabilities(self.surface)
-            .unwrap();
+            .get_surface_capabilities(self.surface)?;
 
         // Wayland tells with width = u32::MAY that we can decide the size
         if self.capabilities.current_extent.width == u32::MAX {
             self.capabilities.current_extent = size;
         }
+        Ok(())
     }
 
+    /// The size the swapchain is created at, from the last `update_caps`.
+    pub fn extent(&self) -> vk::Extent2D {
+        self.capabilities.current_extent
+    }
+
+    /// Creates the swapchain anew at [`Self::extent`]. Fails with
+    /// `DeviceLost` or `SurfaceLostKHR`; the old swapchain stays then.
     pub fn recreate(
         &mut self,
         base: &VkBase,
         render_pass: RenderPass,
         attachments: &mut [ImageView],
-    ) {
+    ) -> Result<(), vk::Error> {
         let image_extent = self.capabilities.current_extent;
 
         let min_image_count = self.capabilities.min_image_count;
@@ -154,16 +163,17 @@ impl Swapchain {
             ..Default::default()
         };
 
+        let new = base.device.create_swapchain(&create_info, None)?;
         for i in 0..self.image_views.len() {
             base.device.destroy_framebuffer(self.framebuffers[i], None);
             base.device.destroy_image_view(self.image_views[i], None);
         }
-        let new = base.device.create_swapchain(&create_info, None).unwrap();
         base.device.destroy_swapchain(self.inner, None);
         self.inner = new;
 
         self.create_image_views(base);
         self.create_framebuffer(base, image_extent, render_pass, attachments);
+        Ok(())
     }
 
     fn create_image_views(&mut self, base: &VkBase) {
