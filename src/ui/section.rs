@@ -12,6 +12,7 @@ use crate::{
         materials::{MSDFVertex, MatType, UiInstance},
         menu::{chevron_down, chevron_right},
         popup::build_text,
+        style::line_px,
         text_layout::TextLayout,
         widget::{Focusable, Widget},
     },
@@ -19,6 +20,9 @@ use crate::{
 
 /// Room left of the title for the chevron.
 const CHEVRON: f32 = 18.0;
+/// The rule's gap after the title and its lead in the accent.
+const RULE_GAP: f32 = 8.0;
+const RULE_LEAD: f32 = 18.0;
 
 /// The header of a collapsible section: its title, and the body below it that
 /// a click, Space or Enter shows and hides. Left closes it, Right opens it.
@@ -27,6 +31,9 @@ pub struct Section {
     pub title: String,
     pub open: bool,
     pub message: u16,
+    /// Draws a line from the title to the right edge, its start in the
+    /// theme's accent.
+    pub rule: bool,
     layout: TextLayout,
     hovered: bool,
 }
@@ -37,6 +44,7 @@ impl Section {
             title: title.into(),
             open,
             message: 0,
+            rule: false,
             layout: TextLayout::default(),
             hovered: false,
         }
@@ -157,6 +165,31 @@ impl Widget for Section {
         );
         self.layout
             .push_glyphs(&mut batch, font, at, |_| colors.text);
+
+        if self.rule {
+            let start = (at.x + self.layout.size.x + RULE_GAP * scale).ceil();
+            let end = pos.x + element.size.x as f32;
+            let lead = (start + RULE_LEAD * scale).round().min(end);
+            let y = middle.floor();
+            let width = line_px(1.0, scale);
+            for (from, to, color) in [(start, lead, colors.accent), (lead, end, colors.border)] {
+                if to <= from {
+                    continue;
+                }
+                resources.ui.add(
+                    MatType::Basic,
+                    UiInstance {
+                        color,
+                        border_color: color,
+                        border: [0; 4],
+                        pos: Vec2::new(from, y).into_i16(),
+                        size: Vec2::new(to - from, width).into_i16(),
+                        corner: 0,
+                    },
+                    info,
+                );
+            }
+        }
     }
 
     fn interaction(&mut self, element: UiRef, ui: &mut Ui, event: UiEvent) -> InputResult {

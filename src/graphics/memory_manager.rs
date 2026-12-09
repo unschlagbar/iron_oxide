@@ -6,31 +6,28 @@ use crate::graphics::{
     HostBuffer, SinlgeTimeCommands, VkBase, allocate, find_memory_type, image::VulkanImage,
 };
 
-/// Device-local memory that textures are sub-allocated from, front to back.
-/// Host-visible data lives in [`HostBuffer`]s of its own, so nothing here is
-/// mapped and nothing here counts against the process's RAM on a discrete GPU.
-#[derive(Debug)]
+/// Device-local memory that textures are sub-allocated from, front to back,
+/// in blocks allocated as they are needed. On an integrated GPU device-local
+/// memory is the process's RAM, so nothing is reserved ahead. Host-visible
+/// data lives in [`HostBuffer`]s of its own.
+#[derive(Debug, Default)]
 pub struct MemManager {
+    blocks: Vec<Block>,
+    images: Vec<Image>,
+}
+
+#[derive(Debug)]
+struct Block {
     memory: DeviceMemory,
     type_index: u32,
     size: u64,
     used: u64,
-    images: Vec<Image>,
 }
 
-impl MemManager {
-    pub fn new(base: &VkBase, size: u64) -> Self {
-        let type_index = find_memory_type(base, u32::MAX, MemoryPropertyFlags::DeviceLocal)
-            .expect("no device-local memory");
-        Self {
-            memory: allocate(base, size, type_index),
-            type_index,
-            size,
-            used: 0,
-            images: Vec::new(),
-        }
-    }
+/// The size of a block; a larger image gets a block of its own size.
+const BLOCK: u64 = 8 << 20;
 
+impl MemManager {
     /// Binds `image` to the pool and fills it with `data` through a staging
     /// buffer that lives only for the copy.
     pub fn upload_image(
@@ -56,22 +53,37 @@ impl MemManager {
     fn bind(&mut self, base: &VkBase, image: Image) {
         let requirements = base.device.get_image_memory_requirements(image);
         debug_assert_ne!(requirements.size, 0, "an image needs memory");
-        assert!(
-            requirements.memory_type_bits & (1 << self.type_index) != 0,
-            "the image cannot live in the texture pool's memory type"
-        );
         let align = requirements.alignment;
-        let offset = (self.used + align - 1) & !(align - 1);
-        assert!(
-            offset + requirements.size <= self.size,
-            "texture pool too small: {} bytes needed, {} allocated",
-            offset + requirements.size,
-            self.size
-        );
+        let offset_in = |block: &Block| (block.used + align - 1) & !(align - 1);
+        let fits = |block: &Block| {
+            requirements.memory_type_bits & (1 << block.type_index) != 0
+                && offset_in(block) + requirements.size <= block.size
+        };
+        let index = match self.blocks.iter().position(fits) {
+            Some(index) => index,
+            None => {
+                let type_index = find_memory_type(
+                    base,
+                    requirements.memory_type_bits,
+                    MemoryPropertyFlags::DeviceLocal,
+                )
+                .expect("no device-local memory for an image");
+                let size = requirements.size.max(BLOCK);
+                self.blocks.push(Block {
+                    memory: allocate(base, size, type_index),
+                    type_index,
+                    size,
+                    used: 0,
+                });
+                self.blocks.len() - 1
+            }
+        };
+        let block = &mut self.blocks[index];
+        let offset = offset_in(block);
         base.device
-            .bind_image_memory(image, self.memory, offset)
+            .bind_image_memory(image, block.memory, offset)
             .unwrap();
-        self.used = offset + requirements.size;
+        block.used = offset + requirements.size;
         self.images.push(image);
     }
 
@@ -79,7 +91,8 @@ impl MemManager {
         for image in self.images.drain(..) {
             base.device.destroy_image(image, None);
         }
-        base.device.free_memory(self.memory, None);
-        self.memory = DeviceMemory::null();
+        for block in self.blocks.drain(..) {
+            base.device.free_memory(block.memory, None);
+        }
     }
 }

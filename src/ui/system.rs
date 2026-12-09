@@ -63,6 +63,30 @@ pub struct Ui {
 
     pub(crate) id_gen: AtomicUsize,
     pub(crate) elements: Vec<UiElement>,
+    /// Roots laid out over an element of another root; see [`Ui::place_over`].
+    anchors: Vec<Anchor>,
+}
+
+/// Lays the roots in `roots` that `keep` takes out in `context`.
+fn lay_out(context: &mut BuildContext, roots: &mut [UiElement], keep: impl Fn(&UiElement) -> bool) {
+    for root in roots.iter_mut().filter(|root| keep(root)) {
+        root.predict_size(context);
+    }
+    context.next();
+    for root in roots.iter_mut().filter(|root| keep(root)) {
+        root.build_size(context);
+    }
+    context.used_main = 0.0;
+    context.used_cross = 0.0;
+    for root in roots.iter_mut().filter(|root| keep(root)) {
+        root.build(context);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Anchor {
+    root: usize,
+    over: &'static str,
 }
 
 impl Ui {
@@ -95,6 +119,7 @@ impl Ui {
             // 0 is reserved for invalid UiRef
             id_gen: AtomicUsize::new(1),
             elements: Vec::new(),
+            anchors: Vec::new(),
         }
     }
 
@@ -204,6 +229,7 @@ impl Ui {
             let i = self.elements.element_offset(&element).unwrap();
             element.remove_residue(self);
             let removed = self.elements.remove(i);
+            self.anchors.retain(|anchor| anchor.root != removed.id);
 
             let elements = unsafe { &mut *(self.elements[i..].as_mut() as *mut [UiElement]) };
 
@@ -248,25 +274,41 @@ impl Ui {
         self.id_gen.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// Lays the root `root` out over the element named `over` instead of
+    /// the window: that element's rect is the space the root aligns in, so a
+    /// floating panel follows the part of the UI it belongs to. `over` must
+    /// be in a root that is not itself placed over another; while it is
+    /// hidden or missing, the root is laid out over the window.
+    pub fn place_over(&mut self, root: UiRef, over: &'static str) {
+        let root = root.as_ref().id;
+        self.anchors.retain(|anchor| anchor.root != root);
+        self.anchors.push(Anchor { root, over });
+        self.layout_changed();
+    }
+
     pub(crate) fn build(&mut self) {
+        let anchors = &self.anchors;
         let mut context =
             BuildContext::default(&self.font, &self.theme, self.size, self.scale_factor);
+        lay_out(&mut context, &mut self.elements, |root| {
+            anchors.iter().all(|anchor| anchor.root != root.id)
+        });
 
-        for element in &mut self.elements {
-            element.predict_size(&mut context);
-        }
-
-        context.next();
-
-        for element in &mut self.elements {
-            element.build_size(&mut context);
-        }
-
-        context.used_main = 0.0;
-        context.used_cross = 0.0;
-
-        for element in &mut self.elements {
-            element.build(&mut context);
+        for i in 0..self.anchors.len() {
+            let Anchor { root, over } = self.anchors[i];
+            let (pos, size) = match self.get_element_by_name(over) {
+                Some(anchor) if !anchor.flags.contains(ElementFlags::Disabled) => {
+                    (anchor.pos, anchor.size.into_f32())
+                }
+                _ => (Vec2::zero(), self.size),
+            };
+            let Some(element) = self.elements.iter_mut().find(|e| e.id == root) else {
+                continue;
+            };
+            let mut context =
+                BuildContext::default(&self.font, &self.theme, size, self.scale_factor);
+            context.child_start_pos = pos;
+            lay_out(&mut context, std::slice::from_mut(element), |_| true);
         }
     }
 

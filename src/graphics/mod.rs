@@ -24,10 +24,10 @@ pub use rect::intersect;
 pub use ressource_manager::Resources;
 pub use shader_modul::create_shader_modul;
 pub use single_time_commands::SinlgeTimeCommands;
-pub use swapchain::Swapchain;
+pub use swapchain::{PRESENT_TIMING_QUEUE, Swapchain};
 pub use texture_atlas::TextureAtlas;
 pub use vertex_description::VertexDescription;
-pub use vk_base::{DeviceConfig, GpuPreference, VkBase};
+pub use vk_base::{DeviceConfig, GpuPreference, PresentFeedback, VkBase};
 pub use window_background::set_window_background;
 
 pub use draw_list::{Batch, DrawList};

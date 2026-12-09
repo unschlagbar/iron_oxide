@@ -1,6 +1,7 @@
 mod click;
 mod font;
 mod keys;
+mod layer;
 mod number_field;
 mod popup;
 #[cfg(ui_ref_check)]
@@ -10,7 +11,6 @@ mod splitter;
 mod text_edit;
 
 /// A theme for tests that build a `Ui`; its colours are never looked at.
-#[cfg(ui_ref_check)]
 fn theme() -> crate::ui::Theme {
     use crate::{
         graphics::formats::RGBA,

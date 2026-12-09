@@ -1,3 +1,4 @@
+use pyronyx::ext::present_timing::PresentTimingDevice;
 use pyronyx::khr::{
     surface::{SurfaceInstance, SurfacePhysicalDevice},
     swapchain::SwapchainDevice,
@@ -7,7 +8,11 @@ use pyronyx::vk::{
     SurfaceFormatKHR, SurfaceKHR, SurfaceTransformFlagsKHR, SwapchainKHR,
 };
 
-use crate::graphics::VkBase;
+use crate::graphics::{PresentFeedback, VkBase};
+
+/// How many presents' timings the driver keeps until they are read. A
+/// present that asks for one more fails with `PresentTimingQueueFullEXT`.
+pub const PRESENT_TIMING_QUEUE: u32 = 16;
 
 pub struct Swapchain {
     pub inner: SwapchainKHR,
@@ -146,7 +151,14 @@ impl Swapchain {
 
         let min_image_count = self.capabilities.min_image_count;
 
+        let timing = base.present_feedback == PresentFeedback::Timing;
+        let flags = if timing {
+            vk::SwapchainCreateFlagsKHR::PresentTiming | vk::SwapchainCreateFlagsKHR::PresentId2
+        } else {
+            vk::SwapchainCreateFlagsKHR::empty()
+        };
         let create_info = vk::SwapchainCreateInfoKHR {
+            flags,
             surface: self.surface,
             min_image_count,
             image_format: self.format.format,
@@ -164,6 +176,10 @@ impl Swapchain {
         };
 
         let new = base.device.create_swapchain(&create_info, None)?;
+        if timing {
+            base.device
+                .set_swapchain_present_timing_queue_size(new, PRESENT_TIMING_QUEUE)?;
+        }
         for i in 0..self.image_views.len() {
             base.device.destroy_framebuffer(self.framebuffers[i], None);
             base.device.destroy_image_view(self.image_views[i], None);

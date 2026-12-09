@@ -20,8 +20,6 @@ use crate::{
 
 pub const MAX_IMGS: u32 = 3;
 
-/// Device-local memory every texture is sub-allocated from.
-const TEXTURE_POOL: u64 = 32 << 20;
 /// Per [`MatType`], the image set each material binds: 0 for none, otherwise
 /// 1 + its index in `[image_view, msdf_view, atlas_view]` of `create_desc_sets`.
 const UI_MATERIAL_SETS: [usize; 6] = [0, 3, 0, 4, 2, 0];
@@ -45,7 +43,7 @@ pub struct Resources {
 
 impl Resources {
     pub fn new(base: &VkBase) -> Self {
-        let mem_manager = MemManager::new(base, TEXTURE_POOL);
+        let mem_manager = MemManager::default();
 
         let pool_sizes = [
             DescriptorPoolSize {

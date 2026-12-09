@@ -1,9 +1,12 @@
 #[cfg(debug_assertions)]
 use pyronyx::ext::debug_utils::{self, DebugUtilsInstance};
-use pyronyx::khr::surface::SurfacePhysicalDevice;
+use pyronyx::khr::{
+    get_surface_capabilities2::GetSurfaceCapabilities2PhysicalDevice,
+    surface::SurfacePhysicalDevice,
+};
 use pyronyx::raw_window_handle::{create_surface, get_required_extensions};
 use pyronyx::{
-    khr,
+    ext, khr,
     vk::{self},
 };
 #[cfg(debug_assertions)]
@@ -41,6 +44,20 @@ impl Default for DeviceConfig<'_> {
     }
 }
 
+/// What a present reports back about reaching the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentFeedback {
+    /// Nothing; the swapchain's image queue throttles frames.
+    None,
+    /// `VK_KHR_present_id` and `VK_KHR_present_wait`: a present carries an
+    /// id, and `wait_for_present` blocks until it is on screen.
+    Wait,
+    /// `VK_EXT_present_timing` with `VK_KHR_present_id2` and
+    /// `VK_KHR_calibrated_timestamps`: when each present's first pixel went
+    /// out, read afterwards without blocking. Swapchains are created for it.
+    Timing,
+}
+
 pub struct VkBase {
     pub instance: vk::Instance,
 
@@ -55,9 +72,7 @@ pub struct VkBase {
     pub graphics_queue: vk::Queue,
     pub present_queue: vk::Queue,
 
-    /// `VK_KHR_present_id` and `VK_KHR_present_wait` are enabled: a present
-    /// can carry an id, and `wait_for_present` tells when it is on screen.
-    pub present_wait: bool,
+    pub present_feedback: PresentFeedback,
 }
 
 impl VkBase {
@@ -70,7 +85,8 @@ impl VkBase {
         let display_handle = window.display_handle().unwrap().as_raw();
         let window_handle = window.window_handle().unwrap().as_raw();
 
-        let instance = Self::create_instance(display_handle, api_version, app_name);
+        let (instance, surface_capabilities2) =
+            Self::create_instance(display_handle, api_version, app_name);
 
         #[cfg(debug_assertions)]
         let create_info = vk::DebugUtilsMessengerCreateInfoEXT {
@@ -94,14 +110,23 @@ impl VkBase {
         let (physical_device, graphics_family, present_family) =
             select_physical_device(&instance, surface, config);
 
-        let present_wait = supports_present_wait(physical_device, api_version);
+        let present_feedback = if api_version < vk::API_VERSION_1_1 {
+            // The feature queries are core from Vulkan 1.1.
+            PresentFeedback::None
+        } else if surface_capabilities2 && supports_present_timing(physical_device, surface) {
+            PresentFeedback::Timing
+        } else if supports_present_wait(physical_device) {
+            PresentFeedback::Wait
+        } else {
+            PresentFeedback::None
+        };
         let device = Self::create_logical_device(
             &instance,
             physical_device,
             graphics_family,
             present_family,
             config,
-            present_wait,
+            present_feedback,
         );
 
         let graphics_queue = unsafe { device.get_device_queue(graphics_family, 0) };
@@ -118,17 +143,19 @@ impl VkBase {
                 present_family,
                 graphics_queue,
                 present_queue,
-                present_wait,
+                present_feedback,
             },
             surface,
         )
     }
 
+    /// Also returns whether `VK_KHR_get_surface_capabilities2` is enabled,
+    /// which present timing needs.
     fn create_instance(
         display_handle: RawDisplayHandle,
         api_version: u32,
         app_name: &CStr,
-    ) -> vk::Instance {
+    ) -> (vk::Instance, bool) {
         let app_info = vk::ApplicationInfo {
             application_name: app_name.as_ptr(),
             application_version: vk::API_VERSION_1_0,
@@ -138,8 +165,18 @@ impl VkBase {
             ..Default::default()
         };
 
-        let mut extensions = Vec::with_capacity(3);
+        let mut extensions = Vec::with_capacity(4);
         extensions.extend_from_slice(&get_required_extensions(display_handle).unwrap());
+        let surface_capabilities2 = vk::enumerate_instance_extension_properties(None)
+            .unwrap_or_default()
+            .iter()
+            .any(|ext| {
+                let name = unsafe { CStr::from_ptr(ext.extension_name.as_ptr()) };
+                name == khr::get_surface_capabilities2::NAME
+            });
+        if surface_capabilities2 {
+            extensions.push(khr::get_surface_capabilities2::NAME.as_ptr());
+        }
 
         #[cfg(debug_assertions)]
         extensions.push(debug_utils::NAME.as_ptr());
@@ -191,7 +228,8 @@ impl VkBase {
         #[cfg(debug_assertions)]
         let create_info = create_info.next(&mut debug);
 
-        unsafe { vk::Instance::create(&create_info, None).unwrap() }
+        let instance = unsafe { vk::Instance::create(&create_info, None).unwrap() };
+        (instance, surface_capabilities2)
     }
 
     fn create_logical_device(
@@ -200,17 +238,12 @@ impl VkBase {
         graphics_family: u32,
         present_family: u32,
         config: &DeviceConfig,
-        present_wait: bool,
+        present_feedback: PresentFeedback,
     ) -> vk::Device {
-        let present_wait_names: &[&CStr] = if present_wait {
-            &[khr::present_id::NAME, khr::present_wait::NAME]
-        } else {
-            &[]
-        };
         let extensions: Vec<*const c_char> = [khr::swapchain::NAME]
             .iter()
             .chain(config.extensions)
-            .chain(present_wait_names)
+            .chain(present_feedback_extensions(present_feedback))
             .map(|name| name.as_ptr())
             .collect();
 
@@ -254,12 +287,22 @@ impl VkBase {
             present_wait: vk::TRUE,
             ..Default::default()
         };
-        let create_info = if present_wait {
-            create_info
+        let mut present_id2_feature = vk::PhysicalDevicePresentId2FeaturesKHR {
+            present_id2: vk::TRUE,
+            ..Default::default()
+        };
+        let mut present_timing_feature = vk::PhysicalDevicePresentTimingFeaturesEXT {
+            present_timing: vk::TRUE,
+            ..Default::default()
+        };
+        let create_info = match present_feedback {
+            PresentFeedback::None => create_info,
+            PresentFeedback::Wait => create_info
                 .next(&mut present_id_feature)
-                .next(&mut present_wait_feature)
-        } else {
-            create_info
+                .next(&mut present_wait_feature),
+            PresentFeedback::Timing => create_info
+                .next(&mut present_id2_feature)
+                .next(&mut present_timing_feature),
         };
 
         unsafe {
@@ -319,13 +362,53 @@ fn select_physical_device(
         .expect("No suitable GPU!")
 }
 
+fn present_feedback_extensions(feedback: PresentFeedback) -> &'static [&'static CStr] {
+    match feedback {
+        PresentFeedback::None => &[],
+        PresentFeedback::Wait => &[khr::present_id::NAME, khr::present_wait::NAME],
+        PresentFeedback::Timing => &[
+            khr::present_id2::NAME,
+            ext::present_timing::NAME,
+            khr::calibrated_timestamps::NAME,
+        ],
+    }
+}
+
+/// Whether the device has present timing with its features, and the surface
+/// reports when a present's first pixel goes out.
+fn supports_present_timing(device: vk::PhysicalDevice, surface: vk::SurfaceKHR) -> bool {
+    if !supports_extensions(device, present_feedback_extensions(PresentFeedback::Timing)) {
+        return false;
+    }
+    let mut present_id2 = vk::PhysicalDevicePresentId2FeaturesKHR::default();
+    let mut present_timing = vk::PhysicalDevicePresentTimingFeaturesEXT::default();
+    let mut features = vk::PhysicalDeviceFeatures2::default()
+        .next(&mut present_id2)
+        .next(&mut present_timing);
+    device.get_features2(&mut features);
+    if present_id2.present_id2 != vk::TRUE || present_timing.present_timing != vk::TRUE {
+        return false;
+    }
+
+    let surface_info = vk::PhysicalDeviceSurfaceInfo2KHR {
+        surface,
+        ..Default::default()
+    };
+    let mut timing = vk::PresentTimingSurfaceCapabilitiesEXT::default();
+    let mut capabilities = vk::SurfaceCapabilities2KHR::default().next(&mut timing);
+    device
+        .get_surface_capabilities2(&surface_info, &mut capabilities)
+        .is_ok()
+        && timing.present_timing_supported == vk::TRUE
+        && timing
+            .present_stage_queries
+            .contains(vk::PresentStageFlagsEXT::ImageFirstPixelOut)
+}
+
 /// Whether the device has `VK_KHR_present_id` and `VK_KHR_present_wait`
 /// with their features. Optional: about half of Windows devices lack them.
-fn supports_present_wait(device: vk::PhysicalDevice, api_version: u32) -> bool {
-    // The feature query is core from Vulkan 1.1.
-    if api_version < vk::API_VERSION_1_1
-        || !supports_extensions(device, &[khr::present_id::NAME, khr::present_wait::NAME])
-    {
+fn supports_present_wait(device: vk::PhysicalDevice) -> bool {
+    if !supports_extensions(device, present_feedback_extensions(PresentFeedback::Wait)) {
         return false;
     }
     let mut present_id = vk::PhysicalDevicePresentIdFeaturesKHR::default();

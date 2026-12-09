@@ -18,6 +18,7 @@ mod ui_ref;
 mod units;
 
 pub mod widget;
+mod window_caption;
 mod winit_input;
 
 pub mod materials;
@@ -27,6 +28,7 @@ pub mod text_layout;
 mod absolute;
 mod button;
 mod canvas;
+mod caption_button;
 mod container;
 mod dropdown;
 mod image;
@@ -75,11 +77,13 @@ pub use units::FlexAlign;
 pub use units::UiUnit;
 pub use widget::ElementBuilder;
 pub use widget::Focusable;
+pub use window_caption::WindowCaption;
 
 pub use absolute::Absolute;
 pub use button::Button;
 pub use button::ButtonState;
 pub use canvas::Canvas;
+pub use caption_button::{CaptionAction, CaptionButton};
 pub use container::Container;
 pub use dropdown::Dropdown;
 pub use image::Image;

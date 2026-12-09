@@ -14,6 +14,8 @@ pub struct HostBuffer {
     mapped: *mut u8,
     capacity: u64,
     usage: BufferUsageFlags,
+    /// Host-cached memory where the device has it: the host reads it.
+    cached: bool,
 }
 
 impl HostBuffer {
@@ -25,6 +27,17 @@ impl HostBuffer {
             mapped: ptr::null_mut(),
             capacity: 0,
             usage,
+            cached: false,
+        }
+    }
+
+    /// No buffer yet, for data the GPU writes and the host reads. Its memory
+    /// is host-cached where the device has such memory: reads of uncached,
+    /// write-combined memory run at tens of MB/s.
+    pub fn readback(usage: BufferUsageFlags) -> Self {
+        Self {
+            cached: true,
+            ..Self::empty(usage)
         }
     }
 
@@ -61,12 +74,15 @@ impl HostBuffer {
             )
             .unwrap();
         let requirements = device.get_buffer_memory_requirements(buffer);
-        let type_index = find_memory_type(
-            base,
-            requirements.memory_type_bits,
-            MemoryPropertyFlags::HostVisible | MemoryPropertyFlags::HostCoherent,
-        )
-        .expect("no host-visible coherent memory");
+        let bits = requirements.memory_type_bits;
+        let coherent = MemoryPropertyFlags::HostVisible | MemoryPropertyFlags::HostCoherent;
+        let cached = coherent | MemoryPropertyFlags::HostCached;
+        let type_index = self
+            .cached
+            .then(|| find_memory_type(base, bits, cached))
+            .flatten()
+            .or_else(|| find_memory_type(base, bits, coherent))
+            .expect("no host-visible coherent memory");
         let memory = allocate(base, requirements.size, type_index);
         device.bind_buffer_memory(buffer, memory, 0).unwrap();
         let mapped = device
@@ -79,6 +95,7 @@ impl HostBuffer {
             mapped: mapped.cast(),
             capacity,
             usage: self.usage,
+            cached: self.cached,
         };
     }
 
@@ -106,7 +123,10 @@ impl HostBuffer {
             device.destroy_buffer(self.buffer, None);
             device.free_memory(self.memory, None);
         }
-        *self = Self::empty(self.usage);
+        *self = Self {
+            cached: self.cached,
+            ..Self::empty(self.usage)
+        };
     }
 }
 

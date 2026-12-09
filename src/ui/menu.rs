@@ -26,6 +26,8 @@ use crate::{
 /// Sizes in logical pixels.
 const SEPARATOR: f32 = 9.0;
 const PADDING: f32 = 4.0;
+/// The accent bar at the start of the highlighted entry.
+const HIGHLIGHT_BAR: f32 = 2.0;
 /// Room left of the label for a check mark, and right of it for an arrow.
 const INSET_LEFT: f32 = 26.0;
 const INSET_RIGHT: f32 = 26.0;
@@ -453,15 +455,30 @@ impl Widget for MenuPanel {
         for (i, (top, height)) in spans.iter().copied().enumerate() {
             let highlighted = self.hovered == Some(i) || self.open == Some(i);
             if highlighted && self.entries[i].selectable() {
+                // A quiet field with the accent only as a bar at its start,
+                // so a menu never turns into a block of accent.
+                let row = Vec2::new(pos.x + inset, top);
+                resources.ui.add(
+                    MatType::Basic,
+                    UiInstance {
+                        color: colors.surface_hover,
+                        border_color: RGBA::ZERO,
+                        border: [0; 4],
+                        pos: row.into_i16(),
+                        size: Vec2::new(size.x - inset * 2.0, height).into_i16(),
+                        corner: (theme.metrics.corner * scale) as u16,
+                    },
+                    info,
+                );
                 resources.ui.add(
                     MatType::Basic,
                     UiInstance {
                         color: colors.accent,
                         border_color: RGBA::ZERO,
                         border: [0; 4],
-                        pos: Vec2::new(pos.x + inset, top).into_i16(),
-                        size: Vec2::new(size.x - inset * 2.0, height).into_i16(),
-                        corner: (theme.metrics.corner * scale) as u16,
+                        pos: row.into_i16(),
+                        size: Vec2::new(line_px(HIGHLIGHT_BAR, scale), height).into_i16(),
+                        corner: 0,
                     },
                     info,
                 );

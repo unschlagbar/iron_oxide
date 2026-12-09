@@ -32,13 +32,15 @@ winit = { version = "0.30", default-features = false, features = [
 winit = { version = "0.30", optional = true }
 
 # Already in the tree through winit, which enables the GDI and window
-# features itself; only the clipboard's features are new.
+# features itself; only the clipboard's and the window caption's (HiDpi)
+# features are new.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", optional = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
+    "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

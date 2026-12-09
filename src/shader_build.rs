@@ -4,6 +4,8 @@
 //!
 //! `glslc` handles `.vert`, `.frag`, `.comp` and `.geom`; `slangc` handles
 //! `.slang`. Subdirectories of the source dir are mirrored in the output dir.
+//! A Slang file without an entry point is a module that others import; it is
+//! not compiled on its own.
 
 use std::{
     fs, io,
@@ -37,6 +39,9 @@ pub fn compile_dir(shader_dir: &str, spv_dir: &str) {
     collect(Path::new(shader_dir), &mut shaders).unwrap();
 
     for shader in shaders {
+        if is_module(&shader) {
+            continue;
+        }
         let relative = shader.strip_prefix(shader_dir).unwrap();
         let output = spv_path(Path::new(spv_dir), relative);
         fs::create_dir_all(output.parent().unwrap()).unwrap();
@@ -58,6 +63,12 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// A Slang file without a `[shader(...)]` entry point.
+fn is_module(shader: &Path) -> bool {
+    shader.extension().is_some_and(|ext| ext == "slang")
+        && !fs::read_to_string(shader).unwrap().contains("[shader(")
 }
 
 /// `a.vert` becomes `a.vert.spv`, `a.slang` becomes `a.spv`.

@@ -6,10 +6,17 @@ use crate::{
         FlexAlign, FlexAxis, UiRef,
         container::{BoxStyle, draw_box},
         element::DrawInfo,
+        materials::{MatType, UiInstance},
         style::Shadow,
         widget::Widget,
     },
 };
+
+/// The corner brackets' arms, their width and how far they stand off the
+/// panel, in logical pixels.
+const BRACKET_ARM: f32 = 12.0;
+const BRACKET_WIDTH: f32 = 2.0;
+const BRACKET_OUTSET: f32 = 5.0;
 
 pub struct Absolute {
     pub align: Align,
@@ -22,6 +29,9 @@ pub struct Absolute {
     pub corner: [UiUnit; 4],
     pub shadow: Shadow,
     pub padding: UiRect,
+    /// Marks the top left and bottom right corners with brackets in the
+    /// theme's accent, for a panel that floats over unrelated content.
+    pub brackets: bool,
 }
 
 impl Widget for Absolute {
@@ -99,6 +109,39 @@ impl Widget for Absolute {
                 shadow: &self.shadow,
             },
         );
+        if self.brackets {
+            draw_brackets(element, resources, info);
+        }
+    }
+}
+
+fn draw_brackets(element: UiRef, resources: &mut Resources, info: &DrawInfo) {
+    let scale = info.scale_factor;
+    let arm = (BRACKET_ARM * scale).round();
+    let width = (BRACKET_WIDTH * scale).round().max(1.0);
+    let outset = (BRACKET_OUTSET * scale).round();
+    let start = element.pos - Vec2::new(outset, outset);
+    let end = element.pos + element.size.into_f32() + Vec2::new(outset, outset);
+    let bars = [
+        (start, Vec2::new(arm, width)),
+        (start, Vec2::new(width, arm)),
+        (end - Vec2::new(arm, width), Vec2::new(arm, width)),
+        (end - Vec2::new(width, arm), Vec2::new(width, arm)),
+    ];
+    let color = info.theme.colors.accent;
+    for (pos, size) in bars {
+        resources.ui.add(
+            MatType::Basic,
+            UiInstance {
+                color,
+                border_color: color,
+                border: [0; 4],
+                pos: pos.into_i16(),
+                size: size.into_i16(),
+                corner: 0,
+            },
+            info,
+        );
     }
 }
 
@@ -115,6 +158,7 @@ impl Default for Absolute {
             corner: [UiUnit::Zero; 4],
             shadow: Shadow::default(),
             padding: UiRect::default(),
+            brackets: false,
         }
     }
 }
