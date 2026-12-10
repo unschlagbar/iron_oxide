@@ -25,8 +25,9 @@ const RING_CORNER: f32 = 5.0;
 impl Ui {
     /// Routes a key: to the innermost open menu, else to the focused element,
     /// else to the element holding the pointer. Tab that none of them used
-    /// moves the focus. Returns `None` for a key nothing used, which then
-    /// belongs to the application.
+    /// moves the focus. While the file dialog is open, it gets what they did
+    /// not use, and nothing passes it. Returns `None` for a key nothing used,
+    /// which then belongs to the application.
     pub(crate) fn key_input(&mut self, event: &KeyEvent) -> InputResult {
         if event.state == ElementState::Pressed {
             self.hide_tooltip();
@@ -39,6 +40,11 @@ impl Ui {
             Some(mut element) => unsafe { element.as_mut() }.handle_key(self, event),
             None => InputResult::None,
         };
+        if result.is_none()
+            && let Some(mut dialog) = self.dialog()
+        {
+            result = unsafe { dialog.as_mut() }.handle_key(self, event);
+        }
 
         if result.is_none()
             && event.state == ElementState::Pressed
@@ -51,7 +57,7 @@ impl Ui {
             self.focus_next(self.modifiers.contains(KeyModifiers::Shift));
             result = InputResult::New;
         }
-        self.settle_popups();
+        self.settle();
         result
     }
 

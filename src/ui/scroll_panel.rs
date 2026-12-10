@@ -2,25 +2,20 @@ use winit::event::{MouseButton, MouseScrollDelta};
 
 use super::{BuildContext, UiElement};
 use crate::{
-    graphics::{Resources, formats::RGBA},
+    graphics::Resources,
     primitives::Vec2,
     ui::{
         DrawInfo, ElementFlags, FlexAxis, KeyModifiers, Ui, UiEvent, UiRect, UiRef, UiUnit,
-        materials::{MatType, UiInstance},
+        scrollbar::{Bar, wheel_pixels},
         system::InputResult,
         units::FlexAlign,
         widget::Widget,
     },
 };
 
-/// Logical pixels.
-const LINE: f32 = 48.0;
-const THUMB_MIN: f32 = 24.0;
-/// Room kept around an element scrolled into view, for its focus ring.
+/// Room kept around an element scrolled into view, for its focus ring, in
+/// logical pixels.
 const REVEAL_MARGIN: f32 = 6.0;
-/// The thumb's thickness, as a share of the scrollbar's strip.
-const THUMB: f32 = 0.6;
-const THUMB_HOVER: f32 = 0.8;
 
 /// The axes a [`ScrollPanel`] scrolls along.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,14 +80,6 @@ impl Default for ScrollPanel {
             state: ScrollState::default(),
         }
     }
-}
-
-/// A scrollbar along one axis, in physical pixels along that axis.
-struct Bar {
-    track: f32,
-    length: f32,
-    thumb: f32,
-    thumb_length: f32,
 }
 
 fn get(v: Vec2<f32>, axis: usize) -> f32 {
@@ -177,20 +164,13 @@ impl ScrollPanel {
         if !self.state.overflow[axis] {
             return None;
         }
-        let length = get(self.state.view, axis);
-        let content = get(self.state.content, axis);
-        let thumb_length = (length * length / content)
-            .max(THUMB_MIN * scale)
-            .min(length)
-            .round();
-        let track = get(element.pos, axis);
-        let progress = -get(self.scroll_offset, axis) / (content - length);
-        Some(Bar {
-            track,
-            length,
-            thumb: (track + progress * (length - thumb_length)).round(),
-            thumb_length,
-        })
+        Some(Bar::new(
+            get(element.pos, axis),
+            get(self.state.view, axis),
+            get(self.state.content, axis),
+            -get(self.scroll_offset, axis),
+            scale,
+        ))
     }
 
     /// The axis of the scrollbar under `at`.
@@ -220,20 +200,14 @@ impl ScrollPanel {
             return;
         };
         let cursor = get(ui.cursor_pos.into_f32(), axis);
-        let room = (bar.length - bar.thumb_length).max(1.0);
-        let progress = ((cursor - grab - bar.track) / room).clamp(0.0, 1.0);
-        let range = get(self.state.content, axis) - get(self.state.view, axis);
+        let scrolled = bar.scrolled_at(cursor, grab, get(self.state.content, axis));
         let mut target = self.scroll_offset;
-        set(&mut target, axis, -progress * range);
+        set(&mut target, axis, -scrolled);
         self.scroll_by(element, ui, target - self.scroll_offset);
     }
 
     fn wheel(&mut self, element: UiRef, ui: &mut Ui, delta: MouseScrollDelta) -> InputResult {
-        let line = LINE * ui.scale_factor;
-        let mut delta = match delta {
-            MouseScrollDelta::LineDelta(x, y) => Vec2::new(x * line, y * line),
-            MouseScrollDelta::PixelDelta(pos) => Vec2::new(pos.x as f32, pos.y as f32),
-        };
+        let mut delta = wheel_pixels(delta, ui.scale_factor);
         let sideways =
             ui.modifiers.contains(KeyModifiers::Shift) || self.axes == ScrollAxes::Horizontal;
         if sideways && delta.x == 0.0 {
@@ -340,37 +314,8 @@ impl Widget for ScrollPanel {
             };
             let active = self.state.hovered_bar == Some(axis)
                 || self.state.drag.is_some_and(|d| d.0 == axis);
-            let gutter = (info.theme.metrics.scrollbar * scale).round();
-            let thickness = (if active { THUMB_HOVER } else { THUMB } * gutter).round();
-            let cross = get(element.pos, 1 - axis)
-                + get(self.state.view, 1 - axis)
-                + ((gutter - thickness) * 0.5).round();
-            let (pos, size) = match axis {
-                0 => (
-                    Vec2::new(bar.thumb, cross),
-                    Vec2::new(bar.thumb_length, thickness),
-                ),
-                _ => (
-                    Vec2::new(cross, bar.thumb),
-                    Vec2::new(thickness, bar.thumb_length),
-                ),
-            };
-            resources.ui.add(
-                MatType::Basic,
-                UiInstance {
-                    color: if active {
-                        info.theme.colors.dim
-                    } else {
-                        info.theme.colors.border_hover
-                    },
-                    border_color: RGBA::ZERO,
-                    border: [0; 4],
-                    pos: pos.into_i16(),
-                    size: size.into_i16(),
-                    corner: (thickness * 0.5) as u16,
-                },
-                info,
-            );
+            let cross = get(element.pos, 1 - axis) + get(self.state.view, 1 - axis);
+            bar.draw(axis, cross, active, resources, info);
         }
     }
 
@@ -408,7 +353,7 @@ impl Widget for ScrollPanel {
                     return InputResult::None;
                 };
                 let cursor = get(ui.cursor_pos.into_f32(), axis);
-                if cursor >= bar.thumb && cursor < bar.thumb + bar.thumb_length {
+                if bar.on_thumb(cursor) {
                     self.state.drag = Some((axis, cursor - bar.thumb));
                     ui.selection.set_capture(element);
                     ui.color_changed();

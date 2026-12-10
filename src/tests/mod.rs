@@ -1,4 +1,5 @@
 mod click;
+mod file_dialog;
 mod font;
 mod keys;
 mod layer;

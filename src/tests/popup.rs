@@ -1,6 +1,13 @@
+use std::rc::Rc;
+
+use winit::event::MouseButton;
+
 use crate::{
     primitives::Vec2,
-    ui::popup::{Anchor, Side},
+    ui::{
+        Font, MenuEntry, Ui, UiEvent,
+        popup::{Anchor, Side},
+    },
 };
 
 const WINDOW: Vec2<f32> = Vec2 { x: 800.0, y: 600.0 };
@@ -29,4 +36,22 @@ fn right_flips_left_and_stays_in_the_window() {
         anchor.place(Vec2::new(120.0, 80.0), WINDOW),
         Vec2::new(530.0, 520.0)
     );
+}
+
+/// A tap arrives with nothing hovered: it still chooses the item under it,
+/// rather than closing the menu as a press outside it.
+#[test]
+fn a_tap_on_a_menu_item_chooses_it() {
+    let mut ui = Ui::create(true, Rc::new(Font::empty()), super::theme());
+    ui.resize(WINDOW);
+    ui.open_menu(vec![MenuEntry::item("Open", 5)], Vec2::new(100.0, 100.0), 3);
+    ui.settle();
+    ui.build();
+    ui.clear_hover();
+    let at = Vec2::new(120, 112);
+    ui.handle_input(at, UiEvent::Press(MouseButton::Left));
+    ui.handle_input(at, UiEvent::Release(MouseButton::Left));
+    let event = ui.pop_event().expect("the item is chosen");
+    assert_eq!((event.event, event.message), (UiEvent::Menu(5), 3));
+    assert!(!ui.menu_open());
 }

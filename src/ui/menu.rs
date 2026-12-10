@@ -11,8 +11,9 @@ use crate::{
     graphics::{Resources, formats::RGBA},
     primitives::Vec2,
     ui::{
-        BuildContext, DrawInfo, FontSize, InputResult, QueuedEvent, Shadow, Ui, UiElement, UiEvent,
-        UiRef, control,
+        BuildContext, DrawInfo, FontSize, InputResult, Shadow, Ui, UiElement, UiEvent, UiRef,
+        control,
+        events::Recipient,
         materials::MSDFVertex,
         materials::{MatType, UiInstance},
         overlay::{Stroke, segment},
@@ -149,15 +150,6 @@ impl MenuEntry {
     }
 }
 
-/// Where a menu's choice goes.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum MenuOwner {
-    /// To the application, as `UiEvent::Menu` with this message.
-    App { message: u16 },
-    /// To this element's widget, as `UiEvent::Menu`.
-    Element(usize),
-}
-
 pub(crate) struct MenuPanel {
     entries: Vec<MenuEntry>,
     rows: Vec<MenuRow>,
@@ -167,7 +159,7 @@ pub(crate) struct MenuPanel {
     /// The theme's row height when laid out, in physical pixels.
     row: f32,
     depth: usize,
-    owner: MenuOwner,
+    owner: Recipient,
     hovered: Option<usize>,
     /// The entry whose submenu is open.
     open: Option<usize>,
@@ -182,7 +174,7 @@ impl MenuPanel {
         entries: Vec<MenuEntry>,
         anchor: Anchor,
         depth: usize,
-        owner: MenuOwner,
+        owner: Recipient,
         min_width: f32,
     ) -> Self {
         Self {
@@ -295,16 +287,7 @@ impl MenuPanel {
             } => {
                 let id = *id;
                 ui.close_menus();
-                match self.owner {
-                    MenuOwner::App { message } => {
-                        ui.push_event(QueuedEvent::new(&element, UiEvent::Menu(id), message));
-                    }
-                    MenuOwner::Element(owner) => {
-                        if let Some(mut owner) = ui.get_element(owner) {
-                            unsafe { owner.as_mut() }.interaction(ui, UiEvent::Menu(id));
-                        }
-                    }
-                }
+                self.owner.send(ui, &element, UiEvent::Menu(id));
             }
             MenuEntry::Submenu { .. } => self.open_submenu(element, ui, entry, true),
             _ => {}

@@ -14,9 +14,10 @@ use crate::{
     hex_rgba,
     primitives::Vec2,
     ui::{
-        Align, BuildContext, DrawInfo, InputResult, QueuedEvent, Text, TextInputContext, Ui,
-        UiElement, UiEvent, UiRef,
+        Align, BuildContext, DrawInfo, InputResult, Text, TextInputContext, Ui, UiElement, UiEvent,
+        UiRef,
         callback::StateChangeCtx,
+        events::Recipient,
         click::ClickCounter,
         keys::shortcut_key,
         materials::{MSDFVertex, MatType, UiInstance},
@@ -66,6 +67,8 @@ pub struct TextInput {
     scroll: f32,
 
     pub message: u16,
+    /// The element its reports go to instead of the application.
+    pub(crate) owner: Option<usize>,
     pub on_input: Option<fn(&mut TextInputContext)>,
     pub state_change: Option<fn(StateChangeCtx)>,
 
@@ -101,6 +104,7 @@ impl TextInput {
             scroll: 0.0,
 
             message: 0,
+            owner: None,
             on_input: Some(default_on_input),
             state_change: None,
             dirty: false,
@@ -330,7 +334,7 @@ impl TextInput {
             UiEvent::UnFocus
         };
 
-        ui.push_event(QueuedEvent::new(&element, event, this.message));
+        Recipient::of(this.message, this.owner).send(ui, &element, event);
     }
 
     pub fn try_select(&mut self, ui: &mut Ui) {
@@ -535,7 +539,7 @@ impl TextInput {
     fn changed(&mut self, ui: &mut Ui, element: UiRef) {
         self.dirty = true;
         ui.layout_changed();
-        ui.push_event(QueuedEvent::new(&element, UiEvent::TextInput, self.message));
+        Recipient::of(self.message, self.owner).send(ui, &element, UiEvent::TextInput);
     }
 
     fn undo(&mut self, ui: &mut Ui, element: UiRef) {
@@ -1058,6 +1062,7 @@ impl Default for TextInput {
             scroll: 0.0,
 
             message: 0,
+            owner: None,
             on_input: Some(default_on_input),
             state_change: None,
 

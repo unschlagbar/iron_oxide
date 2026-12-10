@@ -1,12 +1,13 @@
-//! Roots that float above the panels and close on their own: menus and
-//! tooltips.
+//! Roots that float above the panels and close on their own: menus,
+//! tooltips and the file dialog.
 //!
 //! Opening or closing one adds or removes a root, which moves the other roots
 //! in memory, and a menu closes from inside its own handler. So changes are
 //! queued and applied once the input that caused them is done
-//! ([`Ui::settle_popups`]).
+//! ([`Ui::settle`]).
 
 use std::{
+    path::PathBuf,
     ptr,
     time::{Duration, Instant},
 };
@@ -17,7 +18,9 @@ use crate::{
     ui::{
         BuildContext, DrawInfo, ElementFlags, FontSize, Layer, Ui, UiElement, UiRef,
         materials::MSDFVertex,
-        menu::{MenuEntry, MenuOwner, MenuPanel},
+        events::Recipient,
+        file_dialog::{FileDialog, FileRequest},
+        menu::{MenuEntry, MenuPanel},
         text_layout::TextLayout,
         tooltip::TooltipPanel,
     },
@@ -36,6 +39,10 @@ pub(crate) struct Popups {
     menus: Vec<usize>,
     pending: Vec<PopupOp>,
     tooltip: TooltipState,
+    /// The id of the open file dialog.
+    dialog: Option<usize>,
+    /// What the file dialog chose last, until the application takes it.
+    pub chosen: Option<PathBuf>,
 }
 
 enum PopupOp {
@@ -49,6 +56,8 @@ enum PopupOp {
     },
     ShowTooltip(UiElement),
     HideTooltip,
+    OpenDialog(UiElement),
+    CloseDialog,
 }
 
 #[derive(Default)]
@@ -192,7 +201,7 @@ impl Ui {
             entries,
             Anchor::below(at, Vec2::zero()),
             0,
-            MenuOwner::App { message },
+            Recipient::App { message },
             0.0,
         );
         self.queue_menu(panel, 0);
@@ -255,9 +264,50 @@ impl Ui {
             .map(UiRef::new)
     }
 
-    /// Applies the queued popup changes. Runs after each input, after due
-    /// timers, and before a frame's layout.
-    pub(crate) fn settle_popups(&mut self) {
+    /// Opens the file dialog, replacing one already open. Choosing a file
+    /// closes it and sends `UiEvent::FileChosen` with `message`; Esc closes
+    /// it without a choice. While it is open, it takes every key and the
+    /// pointer everywhere in the window.
+    pub fn open_file_dialog(&mut self, request: FileRequest, message: u16) {
+        self.close_file_dialog();
+        let dialog = FileDialog::element(request, message, &self.theme);
+        self.popups.pending.push(PopupOp::OpenDialog(dialog));
+        self.layout_changed();
+    }
+
+    pub fn close_file_dialog(&mut self) {
+        self.popups.pending.push(PopupOp::CloseDialog);
+        self.layout_changed();
+    }
+
+    pub fn file_dialog_open(&self) -> bool {
+        self.popups.dialog.is_some()
+    }
+
+    /// The file the dialog chose, once, after `UiEvent::FileChosen`.
+    pub fn take_chosen_file(&mut self) -> Option<PathBuf> {
+        self.popups.chosen.take()
+    }
+
+    pub(crate) fn dialog(&mut self) -> Option<UiRef> {
+        let id = self.popups.dialog?;
+        self.root(id)
+    }
+
+    /// Applies the queued popup changes and delivers the queued reports
+    /// ([`Ui::deliver`]), until neither queues more. Runs after each input,
+    /// after due timers, and before a frame's layout.
+    pub(crate) fn settle(&mut self) {
+        // Bounded: a report answered with another, forever, stops here.
+        for _ in 0..8 {
+            self.apply_popups();
+            if !self.deliver_reports() {
+                break;
+            }
+        }
+    }
+
+    fn apply_popups(&mut self) {
         if self.popups.pending.is_empty() {
             return;
         }
@@ -276,6 +326,18 @@ impl Ui {
                     self.popups.tooltip.shown = Some(panel.id);
                 }
                 PopupOp::HideTooltip => self.remove_tooltip(),
+                PopupOp::OpenDialog(dialog) => {
+                    self.remove_menus(0);
+                    let dialog = self.add_child_to_root(dialog, Layer::Popup);
+                    self.popups.dialog = Some(dialog.id);
+                    FileDialog::opened(self, dialog);
+                }
+                PopupOp::CloseDialog => {
+                    if let Some(id) = self.popups.dialog.take() {
+                        self.remove_element(id);
+                        self.recheck_hover = true;
+                    }
+                }
             }
         }
         // Handed back for its capacity.

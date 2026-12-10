@@ -59,6 +59,8 @@ pub struct Ui {
     events: VecDeque<QueuedEvent>,
     /// At most one per element; see [`Ui::schedule`].
     timers: Vec<Timer>,
+    /// Reports for elements, delivered by [`Ui::settle`]; see [`Ui::deliver`].
+    reports: Vec<(usize, UiEvent)>,
     pointer_lock: PointerLock,
 
     pub(crate) id_gen: AtomicUsize,
@@ -114,6 +116,7 @@ impl Ui {
             tooltip_delay: TOOLTIP_DELAY,
             events: VecDeque::new(),
             timers: Vec::new(),
+            reports: Vec::new(),
             pointer_lock: PointerLock::Off,
 
             // 0 is reserved for invalid UiRef
@@ -494,7 +497,7 @@ impl Ui {
         if std::mem::take(&mut self.rehover) {
             self.handle_move(UiEvent::Move, true);
         }
-        self.settle_popups();
+        self.settle();
         result
     }
 
@@ -507,6 +510,11 @@ impl Ui {
             if self.focus_visible {
                 self.focus_visible = false;
                 self.color_changed();
+            }
+            // A press with nothing hovered, such as a tap, finds its target
+            // first, so a tap on a menu is not taken for one outside it.
+            if self.selection.hovered.is_none() {
+                self.handle_move(UiEvent::Move, true);
             }
             // A press outside the open menus closes them and goes no further.
             if self.menu_open() && self.selection.captured.is_none() && !self.hovering_menu() {
@@ -547,9 +555,8 @@ impl Ui {
             }
         }
 
-        // A press or wheel with nothing hovered, such as a tap, finds its
-        // target first.
-        let unaimed = matches!(event, UiEvent::Press(_) | UiEvent::Scroll(_))
+        // A wheel with nothing hovered finds its target first; a press did above.
+        let unaimed = matches!(event, UiEvent::Scroll(_))
             && self.selection.hovered.is_none();
         self.handle_move(
             event,
@@ -622,7 +629,7 @@ impl Ui {
             hovered.as_mut().interaction(self, UiEvent::HoverEnd);
         }
         self.tooltip_hover(None);
-        self.settle_popups();
+        self.settle();
     }
 
     /// Makes sure the element's [`Widget::tick`] runs no later than `at`. An
@@ -664,7 +671,7 @@ impl Ui {
             }
         }
         self.run_tooltip(now);
-        self.settle_popups();
+        self.settle();
     }
 
     pub(crate) fn update_timer_ptr(&mut self, element: UiRef) {
@@ -694,6 +701,32 @@ impl Ui {
     pub fn resize(&mut self, new_size: Vec2<f32>) {
         self.layout_changed();
         self.size = new_size;
+    }
+
+    /// Queues `event` for the element `id`. It arrives through the widget's
+    /// `interaction` once the input that caused it is done, so a widget can
+    /// report to another that is busy with the same input, or to one that
+    /// changes the reporter in answer. An element removed by then gets nothing.
+    pub(crate) fn deliver(&mut self, id: usize, event: UiEvent) {
+        self.reports.push((id, event));
+    }
+
+    /// Delivers the queued reports, oldest first. Returns whether there were any.
+    pub(crate) fn deliver_reports(&mut self) -> bool {
+        if self.reports.is_empty() {
+            return false;
+        }
+        let mut reports = std::mem::take(&mut self.reports);
+        for (id, event) in reports.drain(..) {
+            if let Some(mut element) = self.get_element(id) {
+                unsafe { element.as_mut() }.interaction(self, event);
+            }
+        }
+        // Handed back for its capacity, unless a report queued another.
+        if self.reports.is_empty() {
+            self.reports = reports;
+        }
+        true
     }
 
     pub fn push_event(&mut self, event: QueuedEvent) {
@@ -727,7 +760,7 @@ impl Ui {
     }
 
     pub fn update(&mut self, base: &VkBase, resources: &mut Resources) {
-        self.settle_popups();
+        self.settle();
         if !self.visible || !self.is_dirty() {
             return;
         }

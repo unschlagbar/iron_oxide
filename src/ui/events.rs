@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 
-use crate::ui::{UiElement, UiRef};
+use crate::ui::{Ui, UiElement, UiRef};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UiEvent {
@@ -36,6 +36,10 @@ pub enum UiEvent {
     Choice(usize),
     /// A menu item was chosen, by its id.
     Menu(u16),
+    /// The file dialog chose a file; [`Ui::take_chosen_file`] has it.
+    ///
+    /// [`Ui::take_chosen_file`]: crate::ui::Ui::take_chosen_file
+    FileChosen,
 }
 
 /// A value being changed by dragging or typing. Every `Begin` is followed by
@@ -94,6 +98,33 @@ impl QueuedEvent {
             element_name: element.name,
             event,
             message,
+        }
+    }
+}
+
+/// Where a widget's reports go.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Recipient {
+    /// To the application, with this message.
+    App { message: u16 },
+    /// To this element's widget, once the input that caused the report is
+    /// done; see [`Ui::deliver`].
+    Element(usize),
+}
+
+impl Recipient {
+    /// The element `owner` if there is one, else the application.
+    pub fn of(message: u16, owner: Option<usize>) -> Self {
+        match owner {
+            Some(id) => Self::Element(id),
+            None => Self::App { message },
+        }
+    }
+
+    pub fn send(self, ui: &mut Ui, from: &UiElement, event: UiEvent) {
+        match self {
+            Self::App { message } => ui.push_event(QueuedEvent::new(from, event, message)),
+            Self::Element(id) => ui.deliver(id, event),
         }
     }
 }

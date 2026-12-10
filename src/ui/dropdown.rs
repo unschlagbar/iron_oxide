@@ -11,7 +11,8 @@ use crate::{
         BuildContext, DrawInfo, InputResult, KeyModifiers, MenuEntry, QueuedEvent, Ui, UiElement,
         UiEvent, UiRef, UiUnit, control,
         materials::{MSDFVertex, MatType, UiInstance},
-        menu::{MenuOwner, MenuPanel, chevron_down},
+        events::Recipient,
+        menu::{MenuPanel, chevron_down},
         popup::{Anchor, build_text},
         text_layout::TextLayout,
         widget::{Focusable, Widget},
@@ -87,7 +88,7 @@ impl Dropdown {
             entries,
             Anchor::below(element.pos, size),
             0,
-            MenuOwner::Element(element.id),
+            Recipient::Element(element.id),
             size.x,
         );
         let panel = match keyboard {
