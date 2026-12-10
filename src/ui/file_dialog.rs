@@ -1,6 +1,6 @@
-//! A dialog that chooses a file to open, keyboard first: the path is typed,
-//! the folder it names is listed, filtered by the name being typed, and Tab
-//! completes it. See [`Ui::open_file_dialog`].
+//! A dialog that chooses a file to open or a name to save to, keyboard
+//! first: the path is typed, the folder it names is listed, filtered by the
+//! name being typed, and Tab completes it. See [`Ui::open_file_dialog`].
 
 use std::{
     fs,
@@ -40,7 +40,8 @@ const FIELD: usize = 1;
 const LIST: usize = 2;
 const HINT: usize = 3;
 
-const KEYS: &str = "Enter opens   Tab completes   Alt+Up goes up   Esc cancels";
+const OPEN_KEYS: &str = "Enter opens   Tab completes   Alt+Up goes up   Esc cancels";
+const SAVE_KEYS: &str = "Enter saves   Tab completes   Alt+Up goes up   Esc cancels";
 
 /// What the file dialog asks for.
 #[derive(Clone, Debug)]
@@ -51,6 +52,12 @@ pub struct FileRequest {
     /// The extensions of the files it lists, in lower case and without the
     /// dot; folders are always listed. Empty lists every file.
     pub extensions: &'static [&'static str],
+    /// The file name the path starts with, after the folder.
+    pub name: String,
+    /// It asks for a name to write to: Enter takes the name typed, with the
+    /// first extension added when it has none of them, and a file is only
+    /// highlighted when named exactly or moved to.
+    pub save: bool,
 }
 
 pub(crate) struct FileDialog {
@@ -65,6 +72,13 @@ pub(crate) struct FileDialog {
     /// The entries shown, as indices into `entries`: the ones whose name
     /// starts with the name typed, then the ones that contain it.
     shown: Vec<usize>,
+}
+
+enum Target {
+    /// A folder to list, as the path to type.
+    Folder(String),
+    File(PathBuf),
+    Nothing,
 }
 
 struct Entry {
@@ -125,7 +139,7 @@ impl FileDialog {
                 top: UiUnit::Px(GAP),
                 ..Default::default()
             },
-            ..text(KEYS, colors.dim)
+            ..text(keys(&request), colors.dim)
         }
         .wrap_transparent("");
         let panel = Container {
@@ -176,6 +190,7 @@ impl FileDialog {
         if !start.ends_with(is_separator) {
             start.push(MAIN_SEPARATOR);
         }
+        start.push_str(&this.request.name);
         this.set_path(ui, root, start);
     }
 
@@ -217,20 +232,28 @@ impl FileDialog {
             (0..entries.len()).filter(|&i| !starts(&entries[i]) && entries[i].key.contains(&key)),
         );
         let rows = self.shown.iter().map(|&i| row(&self.entries[i])).collect();
-        // The entry named exactly, else the best match.
+        // The entry named exactly, else the best match, but a new name is
+        // no match for one to save to.
         let exact = self.shown.iter().position(|&i| self.entries[i].key == key);
-        let highlight = (!name.is_empty()).then(|| exact.unwrap_or(0));
+        let best = (!self.request.save).then_some(0);
+        let highlight = exact.or(best).filter(|_| !name.is_empty());
         ListView::set_rows(ui, part(root, LIST), rows, highlight);
 
-        let hint = match (self.unreadable, self.shown.is_empty()) {
-            (true, _) => "This folder cannot be read",
-            (false, true) => "Nothing here matches",
-            (false, false) => KEYS,
+        // Saving over a file is said before Enter does it.
+        let replaced = match self.target(root) {
+            Target::File(file) if self.request.save && file.is_file() => file.file_name().map(|name| name.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let hint = match (&replaced, self.unreadable, self.shown.is_empty()) {
+            (Some(name), ..) => format!("Enter replaces {name}   Esc cancels"),
+            (None, true, _) => "This folder cannot be read".into(),
+            (None, false, true) if !self.request.save => "Nothing here matches".into(),
+            (None, ..) => keys(&self.request).into(),
         };
         let mut hint_element = part(root, HINT);
         if unsafe { hint_element.as_mut() }
             .downcast_mut::<Text>()
-            .set_text(hint)
+            .set_text(&hint)
         {
             ui.layout_changed();
         }
@@ -284,26 +307,39 @@ impl FileDialog {
     }
 
     /// Enter: opens the highlighted folder or chooses the highlighted file;
-    /// without one, the path typed.
+    /// without one, the path typed: a folder opens, and in save mode a name
+    /// is chosen.
     pub(crate) fn activate(&mut self, ui: &mut Ui, root: UiRef) {
+        match self.target(root) {
+            Target::Folder(path) => self.set_path(ui, root, path),
+            Target::File(file) => self.choose(ui, root, file),
+            Target::Nothing => {}
+        }
+    }
+
+    /// What Enter does with the path typed and the highlight.
+    fn target(&self, root: UiRef) -> Target {
         let path = Self::path(root);
-        let (folder, _) = split(&path);
+        let (folder, name) = split(&path);
         if let Some(entry) = self.highlighted(root) {
-            let mut target = format!("{folder}{}", entry.name);
-            if entry.folder {
-                target.push(MAIN_SEPARATOR);
-                self.set_path(ui, root, target);
-            } else {
-                let file = self.folder(&target);
-                self.choose(ui, root, file);
-            }
-            return;
+            let target = format!("{folder}{}", entry.name);
+            return match entry.folder {
+                true => Target::Folder(format!("{target}{MAIN_SEPARATOR}")),
+                false => Target::File(self.folder(&target)),
+            };
         }
         let typed = self.folder(&path);
-        if typed.is_file() {
-            self.choose(ui, root, typed);
-        } else if typed.is_dir() && !path.ends_with(is_separator) {
-            self.set_path(ui, root, format!("{path}{MAIN_SEPARATOR}"));
+        if typed.is_dir() {
+            match path.ends_with(is_separator) {
+                true => Target::Nothing,
+                false => Target::Folder(format!("{path}{MAIN_SEPARATOR}")),
+            }
+        } else if typed.is_file() {
+            Target::File(typed)
+        } else if self.request.save && !name.is_empty() {
+            Target::File(with_extension(typed, self.request.extensions))
+        } else {
+            Target::Nothing
         }
     }
 
@@ -397,6 +433,29 @@ pub(crate) fn size_text(bytes: u64) -> String {
     match size < 10.0 {
         true => format!("{size:.1} {}", UNITS[unit]),
         false => format!("{size:.0} {}", UNITS[unit]),
+    }
+}
+
+fn keys(request: &FileRequest) -> &'static str {
+    match request.save {
+        true => SAVE_KEYS,
+        false => OPEN_KEYS,
+    }
+}
+
+/// `file`, with the first of `extensions` added unless it has one of them.
+pub(crate) fn with_extension(file: PathBuf, extensions: &[&str]) -> PathBuf {
+    let has = file
+        .extension()
+        .is_some_and(|ext| extensions.contains(&ext.to_string_lossy().to_lowercase().as_str()));
+    match extensions.first() {
+        Some(first) if !has => {
+            let mut name = file.into_os_string();
+            name.push(".");
+            name.push(first);
+            PathBuf::from(name)
+        }
+        _ => file,
     }
 }
 

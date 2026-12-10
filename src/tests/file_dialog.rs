@@ -7,8 +7,8 @@ use std::{
 use crate::{
     primitives::Vec2,
     ui::{
-        FileRequest, Font, ListView, TextInput, Ui, UiEvent, UiRef,
-        file_dialog::{FileDialog, size_text, split},
+        FileRequest, Font, ListView, Text, TextInput, Ui, UiEvent, UiRef,
+        file_dialog::{FileDialog, size_text, split, with_extension},
     },
 };
 
@@ -39,12 +39,18 @@ impl Drop for Folder {
 }
 
 fn open(folder: &Folder) -> Ui {
+    open_as(folder, "", false)
+}
+
+fn open_as(folder: &Folder, name: &str, save: bool) -> Ui {
     let mut ui = Ui::create(true, Rc::new(Font::empty()), super::theme());
     ui.resize(Vec2::new(1000.0, 800.0));
     let request = FileRequest {
         title: "Import".into(),
         directory: folder.0.clone(),
         extensions: &["stl", "obj", "ply"],
+        name: name.into(),
+        save,
     };
     ui.open_file_dialog(request, MESSAGE);
     ui.settle();
@@ -74,6 +80,11 @@ fn path(ui: &mut Ui) -> String {
 
 fn labels(ui: &mut Ui) -> Vec<String> {
     list(ui).rows().iter().map(|row| row.label.clone()).collect()
+}
+
+fn hint(ui: &mut Ui) -> String {
+    let root = dialog(ui);
+    root.as_ref().childs[0].childs[3].downcast_ref::<Text>().unwrap().text.to_string()
 }
 
 /// Types `text` over the path, as the field reports an edit.
@@ -215,3 +226,37 @@ fn sizes_read_as_windows_shows_them() {
     assert_eq!(size_text(3 * 1024 * 1024 * 1024), "3.0 GB");
 }
 
+
+#[test]
+fn saving_starts_with_the_name_and_takes_a_new_one() {
+    let folder = Folder::new("saves");
+    let mut ui = open_as(&folder, "part", true);
+    assert_eq!(path(&mut ui), format!("{}part", folder_path(&folder, None)));
+    // A longer name that starts alike is listed but not taken.
+    type_path(&mut ui, &format!("{}bracket", folder_path(&folder, None)));
+    assert_eq!(labels(&mut ui), ["bracket.obj", "bracket.stl"]);
+    assert_eq!(list(&mut ui).highlighted(), None);
+    assert_eq!(hint(&mut ui), "Enter replaces bracket.stl   Esc cancels");
+    type_path(&mut ui, &format!("{}bracket2", folder_path(&folder, None)));
+    assert!(hint(&mut ui).starts_with("Enter saves"));
+    press(&mut ui, FileDialog::activate);
+    assert_eq!(ui.take_chosen_file(), Some(folder.0.join("bracket2.stl")));
+}
+
+#[test]
+fn saving_over_a_file_takes_its_exact_name() {
+    let folder = Folder::new("overwrites");
+    let mut ui = open_as(&folder, "", true);
+    type_path(&mut ui, &format!("{}Bracket.STL", folder_path(&folder, None)));
+    assert_eq!(list(&mut ui).highlighted(), Some(0));
+    press(&mut ui, FileDialog::activate);
+    assert_eq!(ui.take_chosen_file(), Some(folder.0.join("bracket.stl")));
+}
+
+#[test]
+fn a_name_gets_the_first_extension_unless_it_has_one() {
+    let exts = &["stl", "obj"];
+    assert_eq!(with_extension("a/part".into(), exts), PathBuf::from("a/part.stl"));
+    assert_eq!(with_extension("part.v2".into(), exts), PathBuf::from("part.v2.stl"));
+    assert_eq!(with_extension("part.OBJ".into(), exts), PathBuf::from("part.OBJ"));
+}
