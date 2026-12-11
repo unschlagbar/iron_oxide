@@ -211,7 +211,18 @@ impl Ui {
         self.close_menus_from(0);
     }
 
+    /// Whether a menu is open, or will be once the queued popup changes
+    /// are applied: a menu opened during this wakeup counts.
     pub fn menu_open(&self) -> bool {
+        self.popups.pending.iter().fold(!self.popups.menus.is_empty(), |open, op| match op {
+            PopupOp::OpenMenu { .. } => true,
+            PopupOp::CloseMenus { depth: 0 } => false,
+            _ => open,
+        })
+    }
+
+    /// Whether a menu is open now, queued changes aside.
+    pub(crate) fn menu_shown(&self) -> bool {
         !self.popups.menus.is_empty()
     }
 
@@ -280,8 +291,14 @@ impl Ui {
         self.layout_changed();
     }
 
+    /// Whether the file dialog is open, or will be once the queued popup
+    /// changes are applied.
     pub fn file_dialog_open(&self) -> bool {
-        self.popups.dialog.is_some()
+        self.popups.pending.iter().fold(self.popups.dialog.is_some(), |open, op| match op {
+            PopupOp::OpenDialog(_) => true,
+            PopupOp::CloseDialog => false,
+            _ => open,
+        })
     }
 
     /// The file the dialog chose, once, after `UiEvent::FileChosen`.

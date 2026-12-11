@@ -517,7 +517,7 @@ impl Ui {
                 self.handle_move(UiEvent::Move, true);
             }
             // A press outside the open menus closes them and goes no further.
-            if self.menu_open() && self.selection.captured.is_none() && !self.hovering_menu() {
+            if self.menu_shown() && self.selection.captured.is_none() && !self.hovering_menu() {
                 self.close_menus();
                 return InputResult::New;
             }

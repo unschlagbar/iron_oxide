@@ -55,3 +55,17 @@ fn a_tap_on_a_menu_item_chooses_it() {
     assert_eq!((event.event, event.message), (UiEvent::Menu(5), 3));
     assert!(!ui.menu_open());
 }
+
+/// An application that opens a menu and asks at once finds it open, before
+/// the queued change is applied.
+#[test]
+fn a_menu_counts_as_open_from_when_it_is_asked_for() {
+    let mut ui = Ui::create(true, Rc::new(Font::empty()), super::theme());
+    ui.resize(WINDOW);
+    ui.open_menu(vec![MenuEntry::item("Save", 5)], Vec2::new(100.0, 100.0), 3);
+    assert!(ui.menu_open());
+    ui.settle();
+    assert!(ui.menu_open());
+    ui.close_menus();
+    assert!(!ui.menu_open());
+}
