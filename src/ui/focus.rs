@@ -93,11 +93,17 @@ impl Ui {
             (None, true) => order.len() - 1,
         };
 
-        let mut target = order[next];
-        self.set_focus(target);
+        let target = order[next];
         self.focus_visible = true;
         self.scroll_into_view(target);
-        unsafe { target.as_mut() }.interaction(self, UiEvent::Focus);
+        self.focus(target);
+    }
+
+    /// Gives `element` the focus as Tab would, without showing the ring: a
+    /// number field starts typing.
+    pub fn focus(&mut self, mut element: UiRef) {
+        self.set_focus(element);
+        unsafe { element.as_mut() }.interaction(self, UiEvent::Focus);
         self.color_changed();
     }
 
