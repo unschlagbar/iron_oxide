@@ -8,6 +8,7 @@ mod popup;
 #[cfg(ui_ref_check)]
 mod ref_check;
 mod scroll_panel;
+mod serial;
 mod splitter;
 mod text_edit;
 

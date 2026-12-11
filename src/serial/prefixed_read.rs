@@ -16,9 +16,12 @@ impl PrefixedRead for String {
             Err(Error::other("To long"))?;
         }
 
-        let mut buf = vec![0; len];
+        let mut buf = vec![0; len.min(remaining(data))];
         data.read_exact(&mut buf)?;
-        Ok(unsafe { String::from_utf8_unchecked(buf) })
+        if buf.len() < len {
+            Err(Error::from(std::io::ErrorKind::UnexpectedEof))?;
+        }
+        String::from_utf8(buf).map_err(|_| Error::other("Not UTF-8"))
     }
 }
 
@@ -34,7 +37,8 @@ impl<T: ReadFrom> PrefixedRead for Vec<T> {
         if len > bound {
             Err(Error::other("To long"))?;
         }
-        let mut items = Vec::with_capacity(len);
+        // A damaged length must not reserve more than the data could hold.
+        let mut items = Vec::with_capacity(len.min(remaining(data)));
         for _ in 0..len {
             items.push(T::read(data)?);
         }
@@ -53,4 +57,9 @@ impl<T: PrefixedRead> PrefixedRead for Option<T> {
             Ok(None)
         }
     }
+}
+
+/// The bytes left to read.
+fn remaining(data: &Cursor<&[u8]>) -> usize {
+    data.get_ref().len().saturating_sub(data.position() as usize)
 }
