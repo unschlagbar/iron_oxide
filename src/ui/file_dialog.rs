@@ -13,32 +13,18 @@ use winit::{
 };
 
 use crate::{
-    graphics::{Resources, formats::RGBA},
+    graphics::Resources,
     primitives::Vec2,
     ui::{
-        BuildContext, Container, DrawInfo, ElementBuilder, ElementFlags, FlexAxis, InputResult,
-        KeyModifiers, ListRow, ListView, QueuedEvent, Shadow, Text, TextInput, TextInputContext,
-        Theme, Ui, UiElement, UiEvent, UiRect, UiRef, UiUnit,
-        materials::{MatType, UiInstance},
-        units::FlexAlign,
+        BuildContext, DrawInfo, ElementFlags, InputResult, KeyModifiers, ListRow, ListView, QueuedEvent,
+        TextInput, Theme, Ui, UiElement, UiEvent, UiRef,
+        search_panel::{self, FIELD, LIST, Placement, part},
         widget::Widget,
     },
 };
 
-/// The panel's size, its margin to the window, its padding and the gaps
-/// between its parts, in logical pixels.
-const WIDTH: f32 = 640.0;
-const HEIGHT: f32 = 440.0;
-const MARGIN: f32 = 24.0;
-const PADDING: f32 = 14.0;
-const GAP: f32 = 10.0;
-const SHADOW_OFFSET: i16 = 4;
-const SHADOW_BLUR: u16 = 24;
-
-/// The children of the panel, the dialog's one child, after the title.
-const FIELD: usize = 1;
-const LIST: usize = 2;
-const HINT: usize = 3;
+/// The panel's largest size, in logical pixels.
+const SIZE: Vec2<f32> = Vec2 { x: 640.0, y: 440.0 };
 
 const OPEN_KEYS: &str = "Enter opens   Tab completes   Alt+Up goes up   Esc cancels";
 const SAVE_KEYS: &str = "Enter saves   Tab completes   Alt+Up goes up   Esc cancels";
@@ -93,72 +79,7 @@ struct Entry {
 impl FileDialog {
     /// The dialog's tree: the window-wide root that holds the panel.
     pub fn element(request: FileRequest, message: u16, theme: &Theme) -> UiElement {
-        let colors = &theme.colors;
-        let metrics = &theme.metrics;
-        let text = |text: &str, color: RGBA| Text {
-            text: text.into(),
-            color,
-            ..Default::default()
-        };
-        let title = text(&request.title, colors.text).wrap_transparent("");
-        let mut input = TextInput::default();
-        input.color = colors.text;
-        input.placeholder = "Path";
-        input.placeholder_color = colors.disabled;
-        input.on_input = Some(field_keys);
-        let field = Container {
-            width: UiUnit::FILL,
-            height: UiUnit::Fit,
-            margin: UiRect {
-                top: UiUnit::Px(GAP),
-                ..Default::default()
-            },
-            padding: UiRect::axes(UiUnit::Px(7.0), UiUnit::Px(9.0)),
-            color: colors.surface_hover,
-            border_color: colors.focus,
-            border: [1; 4],
-            corner: [UiUnit::Px(metrics.corner); 4],
-            ..Default::default()
-        }
-        .wrap_childs_transparent("", vec![input.wrap()]);
-        let list = Container {
-            width: UiUnit::FILL,
-            height: UiUnit::Fill(1.0),
-            margin: UiRect {
-                top: UiUnit::Px(GAP),
-                ..Default::default()
-            },
-            border_color: colors.border,
-            border: [1; 4],
-            corner: [UiUnit::Px(metrics.corner); 4],
-            ..Default::default()
-        }
-        .wrap_childs_transparent("", vec![ListView::default().wrap()]);
-        let hint = Text {
-            margin: UiRect {
-                top: UiUnit::Px(GAP),
-                ..Default::default()
-            },
-            ..text(keys(&request), colors.dim)
-        }
-        .wrap_transparent("");
-        let panel = Container {
-            width: UiUnit::FILL,
-            height: UiUnit::FILL,
-            padding: UiRect::all(UiUnit::Px(PADDING)),
-            flex_axis: FlexAxis::Vertical,
-            color: colors.surface,
-            border_color: colors.border,
-            border: [1; 4],
-            corner: [UiUnit::Px(metrics.popup_corner); 4],
-            shadow: Shadow {
-                offset: Vec2::new(0, SHADOW_OFFSET),
-                blur: SHADOW_BLUR,
-                color: colors.shadow,
-            },
-            ..Default::default()
-        }
-        .wrap_childs("", vec![title, field, list, hint]);
+        let panel = search_panel::panel(&request.title, "Path", keys(&request), theme);
         let dialog = Self {
             request,
             message,
@@ -179,12 +100,7 @@ impl FileDialog {
     /// Runs once the dialog is a root: the path field reports to it and takes
     /// the focus, and the folder it opens in is listed.
     pub fn opened(ui: &mut Ui, mut root: UiRef) {
-        let id = root.id;
-        let mut field = part(root, FIELD);
-        let mut list = part(root, LIST);
-        unsafe { list.as_mut() }.downcast_mut::<ListView>().owner = Some(id);
-        let input = unsafe { field.as_mut() }.downcast_mut::<TextInput>();
-        input.owner = Some(id);
+        search_panel::opened(ui, root);
         let this = unsafe { root.as_mut() }.downcast_mut::<Self>();
         let mut start = this.request.directory.display().to_string();
         if !start.ends_with(is_separator) {
@@ -196,11 +112,7 @@ impl FileDialog {
 
     /// The path typed.
     fn path(root: UiRef) -> String {
-        part(root, FIELD)
-            .as_ref()
-            .downcast_ref::<TextInput>()
-            .map(|input| input.text.clone())
-            .unwrap_or_default()
+        search_panel::typed(root)
     }
 
     /// Types `path` into the field, with the caret at its end, and lists it.
@@ -210,7 +122,7 @@ impl FileDialog {
         input.set_new(path);
         input.set_new_cursor();
         ui.layout_changed();
-        focus_field(ui, root);
+        search_panel::focus_field(ui, root);
         self.refresh(ui, root);
     }
 
@@ -223,14 +135,7 @@ impl FileDialog {
             self.listed = Some(folder.to_owned());
         }
         let key = name.to_lowercase();
-        self.shown.clear();
-        let entries = &self.entries;
-        let starts = |e: &Entry| e.key.starts_with(&key);
-        self.shown
-            .extend((0..entries.len()).filter(|&i| starts(&entries[i])));
-        self.shown.extend(
-            (0..entries.len()).filter(|&i| !starts(&entries[i]) && entries[i].key.contains(&key)),
-        );
+        self.shown = search_panel::matching(self.entries.iter().map(|e| e.key.as_str()), &key);
         let rows = self.shown.iter().map(|&i| row(&self.entries[i])).collect();
         // The entry named exactly, else the best match, but a new name is
         // no match for one to save to.
@@ -250,13 +155,7 @@ impl FileDialog {
             (None, false, true) if !self.request.save => "Nothing here matches".into(),
             (None, ..) => keys(&self.request).into(),
         };
-        let mut hint_element = part(root, HINT);
-        if unsafe { hint_element.as_mut() }
-            .downcast_mut::<Text>()
-            .set_text(&hint)
-        {
-            ui.layout_changed();
-        }
+        search_panel::set_hint(ui, root, &hint);
     }
 
     /// The folder a typed folder part names: relative to the folder the
@@ -301,8 +200,7 @@ impl FileDialog {
 
     /// The entry the list highlights.
     fn highlighted(&self, root: UiRef) -> Option<&Entry> {
-        let list = part(root, LIST);
-        let row = list.as_ref().downcast_ref::<ListView>()?.highlighted()?;
+        let row = search_panel::highlighted(root)?;
         self.shown.get(row).map(|&i| &self.entries[i])
     }
 
@@ -377,32 +275,8 @@ impl FileDialog {
     fn choose(&mut self, ui: &mut Ui, root: UiRef, file: PathBuf) {
         ui.popups.chosen = Some(file);
         ui.push_event(QueuedEvent::new(&root, UiEvent::FileChosen, self.message));
-        ui.close_file_dialog();
+        ui.close_dialog();
     }
-}
-
-/// A part of the panel, by its index there; the field and the list are the
-/// ones inside their frames.
-fn part(root: UiRef, index: usize) -> UiRef {
-    let panel = &root.as_ref().childs[0];
-    let element = &panel.childs[index];
-    match index {
-        FIELD | LIST => UiRef::new_ref(&element.childs[0]),
-        _ => UiRef::new_ref(element),
-    }
-}
-
-/// Gives the path field the focus, with the caret at its end, unless it
-/// has it: the field keeps the focus while the dialog is open.
-fn focus_field(ui: &mut Ui, root: UiRef) {
-    let mut field = part(root, FIELD);
-    if ui.selection.focused.is_some_and(|f| f.as_ref().id == field.id) {
-        return;
-    }
-    let input = unsafe { field.as_mut() }.downcast_mut::<TextInput>();
-    input.focus(ui, field);
-    input.set_new_cursor();
-    ui.color_changed();
 }
 
 fn row(entry: &Entry) -> ListRow {
@@ -474,66 +348,21 @@ pub(crate) fn split(path: &str) -> (&str, &str) {
 
 /// The path field's `on_input`: the keys that steer the dialog pass the
 /// field by, to the dialog.
-fn field_keys(ctx: &mut TextInputContext) {
-    if let Key::Named(
-        NamedKey::Enter
-        | NamedKey::Escape
-        | NamedKey::Tab
-        | NamedKey::ArrowUp
-        | NamedKey::ArrowDown
-        | NamedKey::PageUp
-        | NamedKey::PageDown,
-    ) = ctx.event.logical_key
-    {
-        ctx.ingore = true;
-    }
-}
-
 impl Widget for FileDialog {
     fn predict_size(&mut self, context: &mut BuildContext) {
         context.predict(context.available_space);
     }
 
     fn build_size(&mut self, childs: &mut [UiElement], context: &mut BuildContext) {
-        let window = context.available_space;
-        let panel = self.panel_size(window, context.scale_factor);
-        let mut child_ctx = context.child(panel, Vec2::zero(), FlexAxis::Vertical, FlexAlign::Start);
-        for child in &mut *childs {
-            child.predict_size(&mut child_ctx);
-        }
-        child_ctx.next();
-        for child in childs {
-            child.build_size(&mut child_ctx);
-        }
-        context.apply_size(window);
+        search_panel::build_size(childs, context, SIZE);
     }
 
     fn build_layout(&mut self, childs: &mut [UiElement], context: &mut BuildContext) {
-        let window = context.element_size;
-        let pos = context.child_start_pos;
-        let panel = self.panel_size(window, context.scale_factor);
-        let start = (pos + (window - panel) * 0.5).round();
-        let mut child_ctx = context.child(panel, start, FlexAxis::Vertical, FlexAlign::Start);
-        for child in childs {
-            child.build(&mut child_ctx);
-        }
-        context.apply_pos(pos);
+        search_panel::build_layout(childs, context, SIZE, Placement::Center);
     }
 
-    /// A scrim over the window, under the panel.
     fn draw_data(&mut self, element: UiRef, resources: &mut Resources, info: &mut DrawInfo) {
-        resources.ui.add(
-            MatType::Basic,
-            UiInstance {
-                color: info.theme.colors.shadow,
-                border_color: RGBA::ZERO,
-                border: [0; 4],
-                pos: element.pos.into_i16(),
-                size: element.size,
-                corner: 0,
-            },
-            info,
-        );
+        search_panel::draw_scrim(element, resources, info);
     }
 
     /// The pointer anywhere stops here, and so do the reports of its field
@@ -541,7 +370,7 @@ impl Widget for FileDialog {
     fn interaction(&mut self, element: UiRef, ui: &mut Ui, event: UiEvent) -> InputResult {
         match event {
             UiEvent::TextInput => self.refresh(ui, element),
-            UiEvent::UnFocus => focus_field(ui, element),
+            UiEvent::UnFocus => search_panel::focus_field(ui, element),
             UiEvent::Submit => self.activate(ui, element),
             _ => {}
         }
@@ -555,7 +384,7 @@ impl Widget for FileDialog {
         }
         let alt = ui.modifiers.contains(KeyModifiers::Alt);
         match event.logical_key {
-            Key::Named(NamedKey::Escape) => ui.close_file_dialog(),
+            Key::Named(NamedKey::Escape) => ui.close_dialog(),
             Key::Named(NamedKey::Enter) => self.activate(ui, element),
             Key::Named(NamedKey::Tab) => self.complete(ui, element),
             Key::Named(NamedKey::ArrowUp) if alt => self.up(ui, element),
@@ -568,17 +397,5 @@ impl Widget for FileDialog {
             _ => {}
         }
         InputResult::New
-    }
-}
-
-impl FileDialog {
-    /// The panel's size in a window of `window`, in physical pixels.
-    fn panel_size(&self, window: Vec2<f32>, scale: f32) -> Vec2<f32> {
-        let margin = 2.0 * MARGIN * scale;
-        Vec2::new(
-            (WIDTH * scale).min(window.x - margin).max(0.0),
-            (HEIGHT * scale).min(window.y - margin).max(0.0),
-        )
-        .floor()
     }
 }

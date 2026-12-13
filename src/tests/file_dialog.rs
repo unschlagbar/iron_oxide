@@ -183,7 +183,7 @@ fn enter_on_a_file_chooses_it_and_closes() {
     assert_eq!((event.event, event.message), (UiEvent::FileChosen, MESSAGE));
     assert_eq!(ui.take_chosen_file(), Some(folder.0.join("bracket.stl")));
     assert_eq!(ui.take_chosen_file(), None);
-    assert!(!ui.file_dialog_open());
+    assert!(!ui.dialog_open());
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn enter_on_a_typed_folder_opens_it() {
     // The folder's own entry is highlighted; the path typed names it too.
     press(&mut ui, FileDialog::activate);
     assert_eq!(path(&mut ui), folder_path(&folder, Some("models")));
-    assert!(ui.file_dialog_open());
+    assert!(ui.dialog_open());
 }
 
 #[test]

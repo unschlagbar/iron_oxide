@@ -7,6 +7,7 @@
 //! ([`Ui::settle`]).
 
 use std::{
+    borrow::Cow,
     path::PathBuf,
     ptr,
     time::{Duration, Instant},
@@ -16,9 +17,10 @@ use crate::{
     graphics::{Resources, formats::RGBA},
     primitives::Vec2,
     ui::{
-        BuildContext, DrawInfo, ElementFlags, FontSize, Layer, Ui, UiElement, UiRef,
+        BuildContext, DrawInfo, ElementFlags, FontSize, Layer, ListRow, Ui, UiElement, UiRef,
         materials::MSDFVertex,
         events::Recipient,
+        command_search::CommandSearch,
         file_dialog::{FileDialog, FileRequest},
         menu::{MenuEntry, MenuPanel},
         pie_menu::PieMenu,
@@ -58,7 +60,8 @@ enum PopupOp {
     },
     ShowTooltip(UiElement),
     HideTooltip,
-    OpenDialog(UiElement),
+    /// A dialog, and what runs once it is a root.
+    OpenDialog(UiElement, fn(&mut Ui, UiRef)),
     CloseDialog,
 }
 
@@ -75,9 +78,9 @@ struct TooltipState {
 /// [`UiElement::with_tooltip`].
 #[derive(Clone, Debug)]
 pub struct Tooltip {
-    pub text: &'static str,
+    pub text: Cow<'static, str>,
     /// The key that does the same, shown dimmed beside the text.
-    pub shortcut: &'static str,
+    pub shortcut: Cow<'static, str>,
 }
 
 /// Where a popup goes: beside `pos`/`size`, flipped to the other side when it
@@ -286,27 +289,40 @@ impl Ui {
             .map(UiRef::new)
     }
 
-    /// Opens the file dialog, replacing one already open. Choosing a file
-    /// closes it and sends `UiEvent::FileChosen` with `message`; Esc closes
-    /// it without a choice. While it is open, it takes every key and the
-    /// pointer everywhere in the window.
+    /// Opens the file dialog, replacing a dialog already open. Choosing a
+    /// file closes it and sends `UiEvent::FileChosen` with `message`; Esc
+    /// closes it without a choice. While a dialog is open, it takes every key
+    /// and the pointer everywhere in the window.
     pub fn open_file_dialog(&mut self, request: FileRequest, message: u16) {
-        self.close_file_dialog();
         let dialog = FileDialog::element(request, message, &self.theme);
-        self.popups.pending.push(PopupOp::OpenDialog(dialog));
+        self.open_dialog(dialog, FileDialog::opened);
+    }
+
+    /// Opens a search over `rows`, replacing a dialog already open: typing
+    /// filters them by label, Enter or a double click chooses the
+    /// highlighted one and sends `UiEvent::Choice` with its index in `rows`
+    /// and `message`. Esc or a click outside closes it.
+    pub fn open_search(&mut self, title: &str, rows: Vec<ListRow>, message: u16) {
+        let dialog = CommandSearch::element(title, rows, message, &self.theme);
+        self.open_dialog(dialog, CommandSearch::opened);
+    }
+
+    fn open_dialog(&mut self, dialog: UiElement, opened: fn(&mut Ui, UiRef)) {
+        self.close_dialog();
+        self.popups.pending.push(PopupOp::OpenDialog(dialog, opened));
         self.layout_changed();
     }
 
-    pub fn close_file_dialog(&mut self) {
+    pub fn close_dialog(&mut self) {
         self.popups.pending.push(PopupOp::CloseDialog);
         self.layout_changed();
     }
 
-    /// Whether the file dialog is open, or will be once the queued popup
-    /// changes are applied.
-    pub fn file_dialog_open(&self) -> bool {
+    /// Whether a dialog is open, or will be once the queued popup changes
+    /// are applied.
+    pub fn dialog_open(&self) -> bool {
         self.popups.pending.iter().fold(self.popups.dialog.is_some(), |open, op| match op {
-            PopupOp::OpenDialog(_) => true,
+            PopupOp::OpenDialog(..) => true,
             PopupOp::CloseDialog => false,
             _ => open,
         })
@@ -354,11 +370,11 @@ impl Ui {
                     self.popups.tooltip.shown = Some(panel.id);
                 }
                 PopupOp::HideTooltip => self.remove_tooltip(),
-                PopupOp::OpenDialog(dialog) => {
+                PopupOp::OpenDialog(dialog, opened) => {
                     self.remove_menus(0);
                     let dialog = self.add_child_to_root(dialog, Layer::Popup);
                     self.popups.dialog = Some(dialog.id);
-                    FileDialog::opened(self, dialog);
+                    opened(self, dialog);
                 }
                 PopupOp::CloseDialog => {
                     if let Some(id) = self.popups.dialog.take() {

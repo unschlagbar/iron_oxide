@@ -1,4 +1,5 @@
 mod click;
+mod command_search;
 mod file_dialog;
 mod font;
 mod keys;
@@ -44,6 +45,7 @@ fn theme() -> crate::ui::Theme {
             small_font_size: 12.0,
             icon_size: 16.0,
             control_height: 28.0,
+            tool_button: 32.0,
             row_height: 24.0,
             corner: 4.0,
             popup_corner: 6.0,

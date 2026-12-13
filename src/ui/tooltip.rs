@@ -38,7 +38,7 @@ impl Widget for TooltipPanel {
     fn build_size(&mut self, _: &mut [UiElement], ctx: &mut BuildContext) {
         let scale = ctx.scale_factor;
         self.row
-            .build(self.tooltip.text, self.tooltip.shortcut, ctx);
+            .build(&self.tooltip.text, &self.tooltip.shortcut, ctx);
         let mut width = self.row.label.size.x;
         if !self.tooltip.shortcut.is_empty() {
             width += SHORTCUT_GAP * scale + self.row.shortcut.size.x;

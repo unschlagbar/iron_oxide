@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     any::{Any, TypeId},
     fmt::{self, Debug},
     ops::Index,
@@ -437,8 +438,15 @@ impl UiElement {
 
     /// Shows `text`, and the `shortcut` that does the same, when the pointer
     /// rests on this element; `shortcut` may be empty.
-    pub fn with_tooltip(mut self, text: &'static str, shortcut: &'static str) -> Self {
-        self.tooltip = Some(Box::new(Tooltip { text, shortcut }));
+    pub fn with_tooltip(
+        mut self,
+        text: impl Into<Cow<'static, str>>,
+        shortcut: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        self.tooltip = Some(Box::new(Tooltip {
+            text: text.into(),
+            shortcut: shortcut.into(),
+        }));
         self
     }
 

@@ -70,6 +70,8 @@ pub struct Metrics {
     pub icon_size: f32,
     /// Dropdowns and segmented controls.
     pub control_height: f32,
+    /// The side of a toolbar's square buttons.
+    pub tool_button: f32,
     /// Menu items, toggles and section headers.
     pub row_height: f32,
     pub corner: f32,
