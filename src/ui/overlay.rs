@@ -5,7 +5,7 @@ use crate::{
     primitives::Vec2,
     ui::{
         DrawInfo, FontSize, Layer, Ui,
-        materials::{LineInstance, MSDFVertex, MatType},
+        materials::{LineInstance, MSDFVertex, MatType, UiInstance},
         text_layout::TextLayout,
     },
 };
@@ -14,6 +14,8 @@ use crate::{
 const ARC_TOLERANCE: f32 = 0.25;
 /// Half the width of an arrow head relative to its length.
 const ARROW_SPREAD: f32 = 0.5;
+/// How many times an overlay can be raised: its share of its layer's z.
+const RAISES: i16 = 64;
 
 /// Screen-space drawing the application rebuilds every frame, for content
 /// anchored in its own space, such as labels on a 3D model. It fills
@@ -46,21 +48,53 @@ impl Ui {
 }
 
 impl Overlay<'_> {
-    /// Draws `text` centred on `center`, in physical pixels. `label` keeps the
-    /// layout between frames, so unchanged text is not laid out again.
-    pub fn text(&mut self, label: &mut OverlayText, text: &str, center: Vec2<f32>) {
-        let font = self.info.font;
+    /// Draws what follows above everything drawn so far. Within one level,
+    /// each kind of drawing (lines, text, panels) is one batch, drawn in the
+    /// order the kinds first came.
+    pub fn raise(&mut self) {
+        let base = Layer::Overlay.root_z();
+        self.info.z_index = (self.info.z_index + 1).min(base + RAISES);
+    }
+
+    /// A filled box `size` large around `center` with rounded corners and a
+    /// border, in the theme's units: positions and sizes in physical pixels,
+    /// `corner` and the border's width in logical ones.
+    pub fn panel(&mut self, center: Vec2<f32>, size: Vec2<f32>, corner: f32, fill: RGBA, border: Stroke) {
+        let scale = self.info.scale_factor;
+        let min = center - size * 0.5;
+        let width = if border.width > 0.0 { crate::ui::style::line_px(border.width, scale) as u8 } else { 0 };
+        let panel = UiInstance {
+            color: fill,
+            border_color: border.color,
+            border: [width; 4],
+            pos: Vec2::new(min.x.round() as i16, min.y.round() as i16),
+            size: Vec2::new(size.x.round() as i16, size.y.round() as i16),
+            corner: (corner * scale) as u16,
+        };
+        if panel.shows() {
+            self.resources.overlay.add(MatType::Basic, panel, &self.info);
+        }
+    }
+
+    /// The size `text` takes as `label` draws it, in physical pixels; it
+    /// is laid out once until it or the font size changes.
+    pub fn measure(&mut self, label: &mut OverlayText, text: &str) -> Vec2<f32> {
         let font_size = label.layout.font_size.resolve(&self.info.theme.metrics);
         let scale = self.info.scale_factor;
         if label.text != text || label.layout.built_font_size != font_size * scale {
             label.text.clear();
             label.text.push_str(text);
             let unbounded = Vec2::new(f32::INFINITY, f32::INFINITY);
-            label
-                .layout
-                .build_with(text, font, font_size, scale, unbounded);
+            label.layout.build_with(text, self.info.font, font_size, scale, unbounded);
         }
-        let font = label.layout.font(font);
+        label.layout.size
+    }
+
+    /// Draws `text` centred on `center`, in physical pixels. `label` keeps the
+    /// layout between frames, so unchanged text is not laid out again.
+    pub fn text(&mut self, label: &mut OverlayText, text: &str, center: Vec2<f32>) {
+        self.measure(label, text);
+        let font = label.layout.font(self.info.font);
         let mut batch = self
             .resources
             .overlay
