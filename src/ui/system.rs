@@ -515,9 +515,10 @@ impl Ui {
                 self.focus_visible = false;
                 self.color_changed();
             }
-            // A press with nothing hovered, such as a tap, finds its target
-            // first, so a tap on a menu is not taken for one outside it.
-            if self.selection.hovered.is_none() {
+            // A press with nothing hovered, such as a tap, or after a popup
+            // opened over the hover, finds its target first, so a press on
+            // a menu is not taken for one outside it.
+            if self.selection.hovered.is_none() || self.recheck_hover {
                 self.handle_move(UiEvent::Move, true);
             }
             // A press outside the open menus closes them and goes no further.

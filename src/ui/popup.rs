@@ -21,8 +21,10 @@ use crate::{
         events::Recipient,
         file_dialog::{FileDialog, FileRequest},
         menu::{MenuEntry, MenuPanel},
+        pie_menu::PieMenu,
         text_layout::TextLayout,
         tooltip::TooltipPanel,
+        widget::Widget,
     },
 };
 
@@ -207,6 +209,15 @@ impl Ui {
         self.queue_menu(panel, 0);
     }
 
+    /// Opens a pie menu of `entries`' items around `at`, in physical pixels,
+    /// replacing any open menu. The pointer's direction from there picks an
+    /// item; releasing the key that opened it, or a click, chooses it and
+    /// sends `UiEvent::Menu` with its id and `message`. A click on no item,
+    /// a right click or Esc closes it.
+    pub fn open_pie(&mut self, entries: Vec<MenuEntry>, at: Vec2<f32>, message: u16) {
+        self.queue_menu(PieMenu::new(entries, at, Recipient::App { message }), 0);
+    }
+
     pub fn close_menus(&mut self) {
         self.close_menus_from(0);
     }
@@ -226,7 +237,7 @@ impl Ui {
         !self.popups.menus.is_empty()
     }
 
-    pub(crate) fn queue_menu(&mut self, panel: MenuPanel, depth: usize) {
+    pub(crate) fn queue_menu(&mut self, panel: impl Widget, depth: usize) {
         self.popups.pending.push(PopupOp::OpenMenu {
             panel: UiElement::from_raw(
                 "",

@@ -122,18 +122,7 @@ impl Overlay<'_> {
     /// The arc around `center` from angle `start` over `sweep`, in radians
     /// with y down, so a positive sweep turns clockwise on screen.
     pub fn arc(&mut self, center: Vec2<f32>, radius: f32, start: f32, sweep: f32, stroke: Stroke) {
-        // Segments short enough that the chord stays within a quarter pixel
-        // of the circle.
-        let step = 2.0 * (1.0 - ARC_TOLERANCE / radius.max(ARC_TOLERANCE)).acos();
-        let count = ((sweep.abs() / step.max(0.01)).ceil() as usize).clamp(1, 512);
-        let at = |i: usize| {
-            let angle = start + sweep * i as f32 / count as f32;
-            center + Vec2::new(angle.cos(), angle.sin()) * radius
-        };
-        let mut phase = 0.0;
-        for i in 0..count {
-            phase = self.segment(at(i), at(i + 1), stroke, phase);
-        }
+        arc(&mut self.resources.overlay, &self.info, center, radius, start, sweep, stroke);
     }
 
     /// A line from `from` with an open head at `to`, `head` long. The head is
@@ -192,6 +181,31 @@ pub(crate) fn segment(
     );
     let d = b - a;
     phase + (d.x * d.x + d.y * d.y).sqrt()
+}
+
+/// The arc around `center` from angle `start` over `sweep` into `list`, as
+/// [`Overlay::arc`] draws it.
+pub(crate) fn arc(
+    list: &mut DrawList,
+    info: &DrawInfo,
+    center: Vec2<f32>,
+    radius: f32,
+    start: f32,
+    sweep: f32,
+    stroke: Stroke,
+) {
+    // Segments short enough that the chord stays within a quarter pixel of
+    // the circle.
+    let step = 2.0 * (1.0 - ARC_TOLERANCE / radius.max(ARC_TOLERANCE)).acos();
+    let count = ((sweep.abs() / step.max(0.01)).ceil() as usize).clamp(1, 512);
+    let at = |i: usize| {
+        let angle = start + sweep * i as f32 / count as f32;
+        center + Vec2::new(angle.cos(), angle.sin()) * radius
+    };
+    let mut phase = 0.0;
+    for i in 0..count {
+        phase = segment(list, info, at(i), at(i + 1), stroke, phase);
+    }
 }
 
 /// How a line is drawn. Widths and dashes are in logical pixels.
