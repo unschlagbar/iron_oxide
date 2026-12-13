@@ -10,6 +10,7 @@ mod rect;
 mod ressource_manager;
 mod shader_modul;
 mod single_time_commands;
+pub mod spirv;
 mod swapchain;
 mod texture_atlas;
 mod vertex_description;
