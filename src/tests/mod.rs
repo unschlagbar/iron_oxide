@@ -3,6 +3,7 @@ mod file_dialog;
 mod font;
 mod keys;
 mod layer;
+mod expression;
 mod number_field;
 mod popup;
 #[cfg(ui_ref_check)]
@@ -35,6 +36,7 @@ fn theme() -> crate::ui::Theme {
             tooltip: color,
             tooltip_border: color,
             focus: color,
+            error: color,
             shadow: color,
         },
         metrics: Metrics {

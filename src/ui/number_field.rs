@@ -12,7 +12,9 @@ use crate::{
     primitives::Vec2,
     ui::{
         Container, DrawInfo, ElementBuilder, ElementFlags, KeyModifiers, QueuedEvent, StateChange,
-        StateChangeCtx, TextInput, Ui, UiEvent, UiRef, ValueChange,
+        StateChangeCtx, TextInput, TextInputContext, Ui, UiEvent, UiRef, Unit, ValueChange,
+        container::{BoxStyle, draw_box},
+        expression::parse_number,
         click::ClickCounter,
         system::InputResult,
         widget::{Focusable, Widget},
@@ -28,9 +30,11 @@ const FINE: f64 = 0.1;
 ///
 /// Dragging changes the value by `speed` per pixel, Shift by a tenth of that,
 /// and Ctrl snaps it to multiples of `step`. Esc during a drag cancels it. A
-/// double click, or Tab, opens the text for typing: Enter or a click outside
-/// commits, Esc cancels, and text that is not a number changes nothing. Each change is
-/// reported as [`ValueChange`] in a [`UiEvent::Value`].
+/// double click, or Tab, opens the text for typing an expression in `units`
+/// ([`parse_number`]): Enter or a click outside commits, Esc cancels. Enter on
+/// text that is not a number keeps typing and marks the field in the theme's
+/// error colour; a click outside then cancels. Each change is reported as
+/// [`ValueChange`] in a [`UiEvent::Value`].
 ///
 /// The field is its `frame`, holding one [`TextInput`] that shows the value
 /// and is only reachable while typing; build it with
@@ -44,6 +48,8 @@ pub struct NumberField {
     pub speed: f64,
     pub step: f64,
     pub decimals: usize,
+    /// The units typed text may use, besides plain numbers in the field's own.
+    pub units: Vec<Unit>,
     pub message: u16,
     pub interaction: Interaction,
 }
@@ -54,6 +60,8 @@ pub struct NumberField {
 pub struct Interaction {
     state: FieldState,
     clicks: ClickCounter,
+    /// Enter was pressed on text that is not a number.
+    invalid: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -82,6 +90,7 @@ impl NumberField {
         input.layout.tabular_digits = true;
         input.focus_on_click = true;
         input.state_change = Some(typing_ended);
+        input.on_input = Some(typed_key);
         input.message = 0;
         self.wrap_childs(name, vec![input.wrap_childs_transparent("", Vec::new())])
     }
@@ -185,9 +194,12 @@ impl NumberField {
             return;
         };
         self.interaction.state = FieldState::Idle;
+        if std::mem::take(&mut self.interaction.invalid) {
+            ui.color_changed();
+        }
         let child = &mut unsafe { element.as_mut() }.childs[0];
         child.flags.insert(ElementFlags::Transparent);
-        let typed = parse_number(&child.downcast_mut::<TextInput>().text);
+        let typed = parse_number(&child.downcast_mut::<TextInput>().text, &self.units);
 
         match typed {
             Some(value) if !matches!(change, StateChange::Escape) => {
@@ -204,17 +216,32 @@ impl NumberField {
     }
 }
 
-/// Reads a typed number. A comma counts as the decimal point, because the
-/// numpad's separator key types one on many layouts (German among them);
-/// thousands separators are not accepted.
-pub fn parse_number(text: &str) -> Option<f64> {
-    let text = text.trim();
-    let value = if text.contains(',') {
-        text.replace(',', ".").parse::<f64>()
-    } else {
-        text.parse::<f64>()
-    };
-    value.ok().filter(|value| value.is_finite())
+/// The `on_input` of a number field's input: Enter commits only a number,
+/// and any other key clears the mark of one that was not.
+fn typed_key(ctx: &mut TextInputContext) {
+    let mut parent = ctx
+        .element
+        .parent
+        .expect("a number field's input has the field as parent");
+    let field = unsafe { parent.as_mut() }.downcast_mut::<NumberField>();
+    match &ctx.event.logical_key {
+        Key::Named(NamedKey::Enter) => {
+            let input = unsafe { ctx.element.as_mut() }.downcast_mut::<TextInput>();
+            if parse_number(&input.text, &field.units).is_some() {
+                ctx.submit = StateChange::Submit;
+            } else {
+                field.interaction.invalid = true;
+                ctx.used = true;
+                ctx.ui.color_changed();
+            }
+        }
+        Key::Named(NamedKey::Escape) => ctx.submit = StateChange::Escape,
+        _ if field.interaction.invalid => {
+            field.interaction.invalid = false;
+            ctx.ui.color_changed();
+        }
+        _ => {}
+    }
 }
 
 /// The `state_change` of a number field's input.
@@ -244,7 +271,19 @@ impl Widget for NumberField {
     }
 
     fn draw_data(&mut self, element: UiRef, resources: &mut Resources, info: &mut DrawInfo) {
-        self.frame.draw_data(element, resources, info);
+        if self.interaction.invalid {
+            let frame = &self.frame;
+            let style = BoxStyle {
+                color: frame.color,
+                border_color: info.theme.colors.error,
+                border: frame.border.map(|b| b.max(1)),
+                corner: frame.corner[0],
+                shadow: &frame.shadow,
+            };
+            draw_box(element, resources, info, style);
+        } else {
+            self.frame.draw_data(element, resources, info);
+        }
     }
 
     fn interaction(&mut self, element: UiRef, ui: &mut Ui, event: UiEvent) -> InputResult {
@@ -324,6 +363,7 @@ impl Default for NumberField {
             speed: 0.1,
             step: 1.0,
             decimals: 2,
+            units: Vec::new(),
             message: 0,
             interaction: Interaction::default(),
         }

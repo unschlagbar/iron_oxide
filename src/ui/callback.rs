@@ -43,6 +43,8 @@ pub struct TextInputContext<'a> {
     pub element: UiRef,
     pub event: &'a KeyEvent,
     pub ingore: bool,
+    /// The key is used up: the input neither edits with it nor passes it on.
+    pub used: bool,
     pub submit: StateChange,
 }
 
@@ -53,6 +55,7 @@ impl<'a> TextInputContext<'a> {
             element,
             event,
             ingore: false,
+            used: false,
             submit: StateChange::None,
         }
     }

@@ -881,6 +881,9 @@ impl TextInput {
             if context.ingore {
                 return InputResult::None;
             }
+            if context.used {
+                return InputResult::New;
+            }
         }
 
         if ctrl && let Some(code) = shortcut_key(event) {

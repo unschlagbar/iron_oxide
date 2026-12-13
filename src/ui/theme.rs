@@ -29,6 +29,8 @@ pub struct Palette {
     pub tooltip_border: RGBA,
     /// The ring around the element with the keyboard focus.
     pub focus: RGBA,
+    /// What the user has to correct, such as text that is not a number.
+    pub error: RGBA,
     /// Under menus.
     pub shadow: RGBA,
 }
