@@ -36,6 +36,13 @@ const MISSING: RawGlyph = RawGlyph {
     advance: 0.0,
 };
 
+/// Format characters that draw nothing: the zero-width space `Text` lays out
+/// for an empty run, joiners, direction marks, the word joiner and the byte
+/// order mark. An atlas without them must not draw the fallback in their place.
+fn is_invisible(char: char) -> bool {
+    matches!(char, '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}')
+}
+
 /// One font variant of an atlas. All metrics are in em with y pointing down,
 /// so `ascender` is negative and `descender` positive.
 #[derive(Clone)]
@@ -98,7 +105,7 @@ impl Font {
     pub fn get_glyph(&self, char: char) -> &RawGlyph {
         match self.glyph(char) {
             Some(glyph) => glyph,
-            None if char.is_control() => &MISSING,
+            None if char.is_control() || is_invisible(char) => &MISSING,
             None => &self.fallback,
         }
     }

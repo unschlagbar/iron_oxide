@@ -218,3 +218,15 @@ fn combined_adds_only_missing_glyphs() {
     assert_eq!(font.kerning('A', '—'), -0.1);
     assert!(atlas.combined(&["Text", "Missing"]).is_none());
 }
+
+#[test]
+fn only_a_visible_character_falls_back() {
+    let file = single(&[A], &[b'?' as u32], &[], false);
+    let font = ArteryFont::parse(&file).unwrap().font("Test").unwrap();
+
+    assert_eq!(font.get_glyph('x').advance, 0.6, "a letter it lacks draws '?'");
+    // `Text` lays out a zero-width space for an empty run.
+    assert_eq!(font.get_glyph('\u{200B}').advance, 0.0);
+    assert_eq!(font.get_glyph('\u{FEFF}').advance, 0.0);
+    assert_eq!(font.get_glyph('\n').advance, 0.0);
+}
