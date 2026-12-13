@@ -7,6 +7,7 @@ use crate::{
     ui::{
         FontSize, QueuedEvent, Ui, UiEvent, UiRef,
         materials::{MSDFVertex, MatType, UiInstance},
+        overlay::{IconStroke, draw_icon},
         popup::build_text,
         style::line_px,
         system::InputResult,
@@ -18,14 +19,23 @@ use crate::{
 
 /// The accent bar under an active button, in logical pixels.
 const ACTIVE_BAR: f32 = 2.0;
+/// A line icon's half size against the theme's icon size.
+const LINE_ICON: f32 = 0.45;
 
-/// A square toolbar button showing an icon glyph of the UI font, the
+/// What a tool button shows: a glyph of the UI font, or an icon in lines.
+#[derive(Clone, Debug)]
+pub enum ToolIcon {
+    Glyph(char),
+    Lines(&'static [IconStroke]),
+}
+
+/// A square toolbar button showing an icon, the
 /// theme's `tool_button` wide. It lights up on hover, shows the accent while
 /// `active` (its tool runs), and is dimmed and does nothing while disabled.
 /// A click reports `UiEvent::Release` with `message`, as `Button` does.
 pub struct ToolButton {
     pub message: u16,
-    icon: char,
+    icon: ToolIcon,
     glyph: TextLayout,
     active: bool,
     enabled: bool,
@@ -34,7 +44,7 @@ pub struct ToolButton {
 }
 
 impl ToolButton {
-    pub fn new(icon: char, message: u16) -> Self {
+    pub fn new(icon: ToolIcon, message: u16) -> Self {
         Self {
             message,
             icon,
@@ -74,7 +84,9 @@ impl Widget for ToolButton {
     }
 
     fn build_size(&mut self, _: &mut [UiElement], ctx: &mut BuildContext) {
-        build_text(&mut self.glyph, self.icon.encode_utf8(&mut [0; 4]), ctx);
+        if let ToolIcon::Glyph(glyph) = self.icon {
+            build_text(&mut self.glyph, glyph.encode_utf8(&mut [0; 4]), ctx);
+        }
         let side = Self::side(ctx);
         let size = Vec2::new(side, side);
         ctx.place(size, Vec2::zero());
@@ -129,15 +141,20 @@ impl Widget for ToolButton {
             );
         }
 
-        // Centred on its ink: an icon's line box says nothing about where it sits.
-        let Some(glyph) = self.glyph.glyphs.first() else {
-            return;
-        };
         let color = match self.enabled {
             true => colors.text,
             false => colors.disabled,
         };
         let center = element.pos + element.size.into_f32() * 0.5;
+        if let ToolIcon::Lines(shape) = self.icon {
+            let half = info.theme.metrics.icon_size * LINE_ICON * scale;
+            draw_icon(&mut resources.ui, info, shape, center, half, color);
+            return;
+        }
+        // Centred on its ink: an icon's line box says nothing about where it sits.
+        let Some(glyph) = self.glyph.glyphs.first() else {
+            return;
+        };
         let at = (center - glyph.pos - glyph.size * 0.5).round();
         let font = self.glyph.font(info.font);
         let mut batch = resources.ui.batch_data::<MSDFVertex>(font.material(), info);

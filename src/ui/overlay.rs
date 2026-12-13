@@ -1,3 +1,5 @@
+use std::f32::consts::TAU;
+
 use pyronyx::vk::Rect2D;
 
 use crate::{
@@ -125,6 +127,12 @@ impl Overlay<'_> {
         arc(&mut self.resources.overlay, &self.info, center, radius, start, sweep, stroke);
     }
 
+    /// `shape` around `center`, `half` physical pixels from its middle to its
+    /// edge.
+    pub fn icon(&mut self, shape: &[IconStroke], center: Vec2<f32>, half: f32, color: RGBA) {
+        draw_icon(&mut self.resources.overlay, &self.info, shape, center, half, color);
+    }
+
     /// A line from `from` with an open head at `to`, `head` long. The head is
     /// always solid, so it reads as one even on a dashed line.
     pub fn arrow(&mut self, from: Vec2<f32>, to: Vec2<f32>, head: f32, stroke: Stroke) {
@@ -205,6 +213,54 @@ pub(crate) fn arc(
     let mut phase = 0.0;
     for i in 0..count {
         phase = segment(list, info, at(i), at(i + 1), stroke, phase);
+    }
+}
+
+/// A part of an icon drawn in lines, in units of the icon's half size
+/// around its middle, y down: an icon spans -1 to 1 on each axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum IconStroke {
+    Line([f32; 2], [f32; 2]),
+    /// A circle's outline.
+    Ring { center: [f32; 2], radius: f32 },
+    /// A filled circle.
+    Dot { center: [f32; 2], radius: f32 },
+    /// An arc from angle `start` over `sweep`, radians, clockwise on screen.
+    Arc { center: [f32; 2], radius: f32, start: f32, sweep: f32 },
+}
+
+/// The width of an icon's lines, in logical pixels.
+const ICON_LINE: f32 = 1.5;
+
+/// `shape` around `center` into `list`, `half` physical pixels from its
+/// middle to its edge.
+pub(crate) fn draw_icon(
+    list: &mut DrawList,
+    info: &DrawInfo,
+    shape: &[IconStroke],
+    center: Vec2<f32>,
+    half: f32,
+    color: RGBA,
+) {
+    let at = |[x, y]: [f32; 2]| center + Vec2::new(x, y) * half;
+    let stroke = Stroke::solid(color, ICON_LINE);
+    for &part in shape {
+        match part {
+            IconStroke::Line(a, b) => {
+                segment(list, info, at(a), at(b), stroke, 0.0);
+            }
+            IconStroke::Ring { center, radius } => {
+                arc(list, info, at(center), radius * half, 0.0, TAU, stroke);
+            }
+            IconStroke::Dot { center, radius } => {
+                // A ring as wide as the dot's radius, around half of it.
+                let width = radius * half / info.scale_factor;
+                arc(list, info, at(center), radius * half * 0.5, 0.0, TAU, Stroke::solid(color, width));
+            }
+            IconStroke::Arc { center, radius, start, sweep } => {
+                arc(list, info, at(center), radius * half, start, sweep, stroke);
+            }
+        }
     }
 }
 
