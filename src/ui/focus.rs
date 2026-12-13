@@ -25,7 +25,7 @@ const RING_CORNER: f32 = 5.0;
 impl Ui {
     /// Routes a key: to the innermost open menu, else to the focused element,
     /// else to the element holding the pointer. Tab that none of them used
-    /// moves the focus. While the file dialog is open, it gets what they did
+    /// moves the focus (from nothing only with `tab_enters_focus`). While the file dialog is open, it gets what they did
     /// not use, and nothing passes it. Returns `None` for a key nothing used,
     /// which then belongs to the application.
     pub(crate) fn key_input(&mut self, event: &KeyEvent) -> InputResult {
@@ -53,6 +53,7 @@ impl Ui {
                 .modifiers
                 .intersects(KeyModifiers::Ctrl | KeyModifiers::Alt)
             && self.top_menu().is_none()
+            && (self.tab_enters_focus || self.selection.focused.is_some())
         {
             self.focus_next(self.modifiers.contains(KeyModifiers::Shift));
             result = InputResult::New;

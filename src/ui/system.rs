@@ -55,6 +55,9 @@ pub struct Ui {
     pub(crate) popups: Popups,
     /// How long the pointer rests on an element before its tooltip shows.
     pub tooltip_delay: Duration,
+    /// Whether Tab with nothing focused focuses the first element; when
+    /// false, such a Tab belongs to the application.
+    pub tab_enters_focus: bool,
     /// Events for the application, oldest first; see [`Ui::pop_event`].
     events: VecDeque<QueuedEvent>,
     /// At most one per element; see [`Ui::schedule`].
@@ -114,6 +117,7 @@ impl Ui {
             focus_visible: false,
             popups: Popups::default(),
             tooltip_delay: TOOLTIP_DELAY,
+            tab_enters_focus: true,
             events: VecDeque::new(),
             timers: Vec::new(),
             reports: Vec::new(),
