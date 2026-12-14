@@ -14,7 +14,7 @@ use crate::{
     primitives::{Matrix4, Vec2},
     ui::{
         FontImage, ImageEncoding, Layer,
-        materials::{AtlasInstance, LineInstance, MSDFVertex, ShadowInstance, UiInstance},
+        materials::{AtlasInstance, FillVertex, LineInstance, MSDFVertex, ShadowInstance, UiInstance},
     },
 };
 
@@ -22,7 +22,7 @@ pub const MAX_IMGS: u32 = 3;
 
 /// Per [`MatType`], the image set each material binds: 0 for none, otherwise
 /// 1 + its index in `[image_view, msdf_view, atlas_view]` of `create_desc_sets`.
-const UI_MATERIAL_SETS: [usize; 6] = [0, 3, 0, 4, 2, 0];
+const UI_MATERIAL_SETS: [usize; 7] = [0, 3, 0, 4, 2, 0, 0];
 
 #[derive(Debug)]
 pub struct Resources {
@@ -186,6 +186,13 @@ impl Resources {
             render_pass,
             ubo,
             include_bytes!("../../spv/ui/line.spv"),
+        ));
+        self.add_mat(Material::new_slang_list::<FillVertex>(
+            base,
+            window_size,
+            render_pass,
+            ubo,
+            include_bytes!("../../spv/ui/fill.spv"),
         ));
         debug_assert_eq!(self.materials.len(), UI_MATERIAL_SETS.len());
     }

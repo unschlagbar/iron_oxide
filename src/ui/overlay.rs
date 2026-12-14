@@ -7,7 +7,7 @@ use crate::{
     primitives::Vec2,
     ui::{
         DrawInfo, FontSize, Layer, Ui,
-        materials::{LineInstance, MSDFVertex, MatType, UiInstance},
+        materials::{FillVertex, LineInstance, MSDFVertex, MatType, UiInstance},
         text_layout::TextLayout,
     },
 };
@@ -125,6 +125,19 @@ impl Overlay<'_> {
     /// with y down, so a positive sweep turns clockwise on screen.
     pub fn arc(&mut self, center: Vec2<f32>, radius: f32, start: f32, sweep: f32, stroke: Stroke) {
         arc(&mut self.resources.overlay, &self.info, center, radius, start, sweep, stroke);
+    }
+
+    /// Triangles over `points` (physical pixels) in one colour, each as three
+    /// indices into them; not antialiased, so an outline belongs on top.
+    pub fn fill(&mut self, points: &[Vec2<f32>], triangles: &[[u32; 3]], color: RGBA) {
+        if color.a == 0 || triangles.is_empty() {
+            return;
+        }
+        let vertices = points.iter().map(|&pos| FillVertex { pos, color });
+        self.resources
+            .overlay
+            .batch_data::<FillVertex>(MatType::Fill, &self.info)
+            .push_triangles(vertices, triangles);
     }
 
     /// `shape` around `center`, `half` physical pixels from its middle to its

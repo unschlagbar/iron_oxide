@@ -140,6 +140,38 @@ impl VertexDescription for AtlasInstance {
     ];
 }
 
+/// A corner of a filled overlay triangle, in physical pixels.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FillVertex {
+    pub pos: Vec2<f32>,
+    pub color: RGBA,
+}
+
+impl VertexDescription for FillVertex {
+    const GET_BINDING_DESCRIPTION: &[VertexInputBindingDescription] =
+        &[VertexInputBindingDescription {
+            binding: 0,
+            stride: size_of::<Self>() as _,
+            input_rate: vk::VertexInputRate::Vertex,
+        }];
+
+    const GET_ATTRIBUTE_DESCRIPTIONS: &[VertexInputAttributeDescription] = &[
+        VertexInputAttributeDescription {
+            binding: 0,
+            location: 0,
+            format: Format::R32G32Sfloat,
+            offset: offset_of!(Self, pos) as u32,
+        },
+        VertexInputAttributeDescription {
+            binding: 0,
+            location: 1,
+            format: Format::R8G8B8A8Unorm,
+            offset: offset_of!(Self, color) as u32,
+        },
+    ];
+}
+
 #[repr(align(4))]
 #[derive(Debug, Clone, Copy)]
 pub struct MSDFVertex {

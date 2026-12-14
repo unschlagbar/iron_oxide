@@ -379,6 +379,20 @@ impl Batch<'_> {
         self.vertex_data.extend_from_slice(bytes);
     }
 
+    /// Triangles over `vertices`, each as three indices into them.
+    pub fn push_triangles<T: VertexDescription>(
+        &mut self,
+        vertices: impl IntoIterator<Item = T>,
+        triangles: &[[u32; 3]],
+    ) {
+        let first = (self.vertex_data.len() / size_of::<T>()) as u32;
+        for vertex in vertices {
+            self.push_vertex(&vertex);
+        }
+        self.index_data
+            .extend(triangles.iter().flatten().map(|&i| first + i));
+    }
+
     /// A quad as the triangles 0 1 2 and 1 2 3, so corners 0 and 3 are opposite.
     pub fn push_rect<T: VertexDescription>(&mut self, corners: &[T; 4]) {
         let first = (self.vertex_data.len() / size_of::<T>()) as u32;
