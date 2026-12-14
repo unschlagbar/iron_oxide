@@ -16,6 +16,8 @@ use crate::{
 const ARC_TOLERANCE: f32 = 0.25;
 /// Half the width of an arrow head relative to its length.
 const ARROW_SPREAD: f32 = 0.5;
+/// How many times an overlay can be raised: its share of its layer's z.
+const RAISES: i16 = 64;
 
 /// Screen-space drawing the application rebuilds every frame, for content
 /// anchored in its own space, such as labels on a 3D model. It fills
@@ -36,7 +38,9 @@ impl Ui {
             info: DrawInfo {
                 clip: Some(clip),
                 scale_factor: self.scale_factor,
-                layer: Layer::Overlay,
+                z_index: Layer::Overlay.root_z(),
+                z_start: 0,
+                z_end: i16::MAX,
                 font: &self.font,
                 theme: &self.theme,
                 bg: RGBA::ZERO,
@@ -46,6 +50,14 @@ impl Ui {
 }
 
 impl Overlay<'_> {
+    /// Draws what follows above everything drawn so far. Within one level,
+    /// each kind of drawing (lines, text, panels) is one batch, drawn in the
+    /// order the kinds first came.
+    pub fn raise(&mut self) {
+        let base = Layer::Overlay.root_z();
+        self.info.z_index = (self.info.z_index + 1).min(base + RAISES);
+    }
+
     /// A filled box `size` large around `center` with rounded corners and a
     /// border, in the theme's units: positions and sizes in physical pixels,
     /// `corner` and the border's width in logical ones.

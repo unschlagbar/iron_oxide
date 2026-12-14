@@ -405,7 +405,7 @@ impl TextLayout {
     /// Adds the laid-out glyphs, moved by `offset`, as MSDF quads.
     pub fn push_glyphs(
         &self,
-        batch: &mut Batch<MSDFVertex>,
+        batch: &mut Batch,
         font: &Font,
         offset: Vec2<f32>,
         mut color: impl FnMut(&Glyph) -> RGBA,

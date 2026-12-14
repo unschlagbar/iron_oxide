@@ -158,14 +158,13 @@ impl Widget for Section {
         }
 
         let font = self.layout.font(info.font);
+        let mut batch = resources.ui.batch_data::<MSDFVertex>(font.material(), info);
         let at = Vec2::new(
             pos.x + CHEVRON * scale,
             (middle - self.layout.size.y * 0.5).round(),
         );
-        let mut batch = resources.ui.batch_data::<MSDFVertex>(font.material(), info);
         self.layout
             .push_glyphs(&mut batch, font, at, |_| colors.text);
-        drop(batch);
 
         if self.rule {
             let start = (at.x + self.layout.size.x + RULE_GAP * scale).ceil();

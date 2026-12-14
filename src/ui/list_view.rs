@@ -338,7 +338,7 @@ impl Widget for ListView {
         let range = self.visible();
         self.lay_out(range.clone(), width - 2.0 * inset, info);
 
-        let mut rows = *info;
+        let mut rows = info.inner(info.z_index);
         rows.clip(element.pos, Vec2::new(width, self.view.y));
         for row in range {
             let top = self.top_of(element, row);

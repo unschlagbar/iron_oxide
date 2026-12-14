@@ -329,7 +329,9 @@ impl Ui {
         let info = DrawInfo {
             clip: None,
             scale_factor: self.scale_factor,
-            layer: Layer::Base,
+            z_index: 0,
+            z_start: 0,
+            z_end: i16::MAX,
             font: &self.font,
             theme: &self.theme,
             bg: RGBA::ZERO,
@@ -337,7 +339,7 @@ impl Ui {
 
         for layer in Layer::ALL {
             for root in self.elements.iter_mut().filter(|e| e.layer() == layer) {
-                root.get_draw_data(resources, DrawInfo { layer, ..info });
+                root.get_draw_data(resources, info);
             }
         }
         self.draw_focus_ring(resources, info);
