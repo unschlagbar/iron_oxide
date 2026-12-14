@@ -119,7 +119,10 @@ impl Ui {
             return;
         }
         let scale = self.scale_factor;
-        let mut info = info.inner(element.z_index + 5);
+        let mut info = DrawInfo {
+            layer: element.layer(),
+            ..info
+        };
         element.clip_from_ancestors(&mut info);
         let gap = (RING_GAP * scale).round() as i16;
         let width = line_px(RING_WIDTH, scale) as u8;

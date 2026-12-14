@@ -709,6 +709,7 @@ impl Widget for TextInput {
 
         self.layout
             .push_glyphs(&mut batch, font, Vec2::zero(), |_| color);
+        drop(batch);
 
         let line_height = self.layout.line_height as i16;
 

@@ -2,7 +2,7 @@ use pyronyx::vk::{self, Format, VertexInputAttributeDescription, VertexInputBind
 use std::mem::offset_of;
 
 use crate::{
-    graphics::{VertexDescription, formats::RGBA},
+    graphics::{Bounds, Footprint, VertexDescription, formats::RGBA},
     primitives::Vec2,
 };
 
@@ -88,6 +88,12 @@ impl VertexDescription for UiInstance {
     }
 }
 
+impl Footprint for UiInstance {
+    fn footprint(&self) -> Bounds {
+        Bounds::of_box(self.pos, self.size)
+    }
+}
+
 #[repr(align(4))]
 #[derive(Debug, Clone, Copy)]
 pub struct AtlasInstance {
@@ -140,6 +146,12 @@ impl VertexDescription for AtlasInstance {
     ];
 }
 
+impl Footprint for AtlasInstance {
+    fn footprint(&self) -> Bounds {
+        Bounds::new(self.pos, self.pos + self.size)
+    }
+}
+
 /// A corner of a filled overlay triangle, in physical pixels.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -170,6 +182,12 @@ impl VertexDescription for FillVertex {
             offset: offset_of!(Self, color) as u32,
         },
     ];
+}
+
+impl Footprint for FillVertex {
+    fn footprint(&self) -> Bounds {
+        Bounds::point(self.pos)
+    }
 }
 
 #[repr(align(4))]
@@ -215,6 +233,12 @@ impl VertexDescription for MSDFVertex {
             offset: offset_of!(Self, px_range) as u32,
         },
     ];
+}
+
+impl Footprint for MSDFVertex {
+    fn footprint(&self) -> Bounds {
+        Bounds::point(self.pos)
+    }
 }
 
 #[repr(align(4))]
@@ -281,6 +305,12 @@ impl VertexDescription for ShadowInstance {
     ];
 }
 
+impl Footprint for ShadowInstance {
+    fn footprint(&self) -> Bounds {
+        Bounds::of_box(self.pos, self.size).grown(self.blur as f32)
+    }
+}
+
 /// One segment for `MatType::Line`, in physical pixels.
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy)]
@@ -340,5 +370,16 @@ impl VertexDescription for LineInstance {
 
     fn is_visible(&self) -> bool {
         self.color.a != 0 && self.width > 0.0
+    }
+}
+
+/// The line shader's antialiased fringe past the half width.
+const LINE_FRINGE: f32 = 1.0;
+
+impl Footprint for LineInstance {
+    fn footprint(&self) -> Bounds {
+        Bounds::point(self.a)
+            .union(Bounds::point(self.b))
+            .grown(self.width * 0.5 + LINE_FRINGE)
     }
 }

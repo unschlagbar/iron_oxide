@@ -136,7 +136,7 @@ impl UiElement {
         {
             return;
         }
-        let mut inner_info = info.inner(self.z_index);
+        let mut inner_info = info;
 
         let element = UiRef::new(self);
         self.widget.draw_data(element, resources, &mut inner_info);
@@ -498,14 +498,13 @@ bitflags::bitflags! {
     }
 }
 
-/// Passed down the draw tree; carries clipping, z-range, and global render state.
+/// Passed down the draw tree; carries clipping, the root's layer, and global
+/// render state.
 #[derive(Clone, Copy)]
 pub struct DrawInfo<'a> {
     pub clip: Option<Rect2D>,
     pub scale_factor: f32,
-    pub z_index: i16,
-    pub z_start: i16,
-    pub z_end: i16,
+    pub layer: Layer,
     pub font: &'a Font,
     pub theme: &'a Theme,
     /// The opaque fill the element sits on, or ZERO when unknown.
@@ -513,19 +512,6 @@ pub struct DrawInfo<'a> {
 }
 
 impl<'a> DrawInfo<'a> {
-    pub fn inner(&self, z_index: i16) -> Self {
-        Self {
-            clip: self.clip,
-            scale_factor: self.scale_factor,
-            z_index,
-            z_start: self.z_start,
-            z_end: self.z_end,
-            font: self.font,
-            theme: self.theme,
-            bg: self.bg,
-        }
-    }
-
     /// The fill to draw; one equal to the opaque fill below is skipped so it can't cover borders.
     pub fn fill(&mut self, color: RGBA, shadow: bool) -> RGBA {
         let skip = color.a == 255 && color == self.bg && !shadow;

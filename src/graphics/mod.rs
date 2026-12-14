@@ -31,7 +31,7 @@ pub use vertex_description::VertexDescription;
 pub use vk_base::{DeviceConfig, GpuPreference, PresentFeedback, VkBase};
 pub use window_background::set_window_background;
 
-pub use draw_list::{Batch, DrawList};
+pub use draw_list::{Batch, Bounds, DrawList, Footprint};
 pub use host_buffer::{HostBuffer, allocate, as_bytes, find_memory_type};
 pub use material::CustomDraw;
 pub use material::Material;

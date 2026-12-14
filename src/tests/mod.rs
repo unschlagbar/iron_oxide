@@ -1,5 +1,6 @@
 mod click;
 mod command_search;
+mod draw_list;
 mod file_dialog;
 mod font;
 mod keys;
