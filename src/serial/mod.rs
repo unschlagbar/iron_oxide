@@ -34,6 +34,20 @@ pub trait WriteTo {
     fn write(&self, writer: &mut impl Write) -> Result<()>;
 }
 
+/// Reading what needs something known from elsewhere, such as a format's
+/// version or a table read before it.
+pub trait ReadWith<C: ?Sized>: Sized {
+    /// Reads data from a cursor, with `context`.
+    fn read_with(data: &mut Cursor<&[u8]>, context: &C) -> Result<Self>;
+}
+
+/// Writing what needs something known from elsewhere, such as each item's
+/// place in a table.
+pub trait WriteWith<C: ?Sized> {
+    /// Writes data to a writer, with `context`.
+    fn write_with(&self, writer: &mut impl Write, context: &C) -> Result<()>;
+}
+
 /// A trait for reading prefixed data from a cursor.
 pub trait PrefixedRead: Sized {
     /// Reads prefixed data from a cursor with a bound.

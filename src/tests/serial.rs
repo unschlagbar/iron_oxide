@@ -1,6 +1,6 @@
-use std::io::Cursor;
+use std::{collections::BTreeMap, io::Cursor};
 
-use crate::serial::{PrefixedRead, PrefixedWrite};
+use crate::serial::{PrefixedRead, PrefixedWrite, ReadFrom, WriteTo};
 
 #[test]
 fn strings_and_vectors_round_trip() {
@@ -23,4 +23,16 @@ fn a_length_past_the_data_is_an_error() {
     let bytes = [0xff, 0xff, 0xff, 0x7f, 1, 2];
     assert!(Vec::<u64>::read_prefixed_bound::<u32>(&mut Cursor::new(&bytes[..]), usize::MAX).is_err());
     assert!(String::read_prefixed_bound::<u32>(&mut Cursor::new(&bytes[..]), usize::MAX).is_err());
+}
+
+#[test]
+fn containers_read_back_with_u32_counts() {
+    // More items than the default bound of the prefixed calls.
+    let long: Vec<u8> = vec![7; 40_000];
+    let map = BTreeMap::from([(2u32, "b".to_string()), (1, "a".to_string())]);
+    let mut bytes = Vec::new();
+    (&long, &map).write(&mut bytes).unwrap();
+    let mut data = Cursor::new(bytes.as_slice());
+    let back = <(Vec<u8>, BTreeMap<u32, String>)>::read(&mut data).unwrap();
+    assert_eq!(back, (long, map));
 }

@@ -1,11 +1,11 @@
 #![allow(missing_docs, clippy::disallowed_types)]
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     hash::BuildHasher,
-    io::{Result, Write},
+    io::{Error, Result, Write},
 };
 
-use crate::serial::{PrefixedWrite, WriteTo};
+use crate::serial::{PrefixedWrite, WriteTo, WriteWith};
 
 impl WriteTo for bool {
     fn write(&self, writer: &mut impl Write) -> Result<()> {
@@ -113,8 +113,49 @@ impl<K: WriteTo, V: WriteTo, S: BuildHasher> WriteTo for HashMap<K, V, S> {
     }
 }
 
+impl<T: WriteTo + ?Sized> WriteTo for &T {
+    fn write(&self, writer: &mut impl Write) -> Result<()> {
+        (**self).write(writer)
+    }
+}
+
+/// A u32 count of bytes, then UTF-8.
+impl WriteTo for str {
+    fn write(&self, writer: &mut impl Write) -> Result<()> {
+        self.write_prefixed_bound::<u32>(writer, u32::MAX as usize)
+    }
+}
+
+impl WriteTo for String {
+    fn write(&self, writer: &mut impl Write) -> Result<()> {
+        self.as_str().write(writer)
+    }
+}
+
+/// A u32 count, then the items.
+impl<T: WriteTo> WriteTo for [T] {
+    fn write(&self, writer: &mut impl Write) -> Result<()> {
+        self.write_prefixed_bound::<u32>(writer, u32::MAX as usize)
+    }
+}
+
 impl<T: WriteTo> WriteTo for Vec<T> {
     fn write(&self, writer: &mut impl Write) -> Result<()> {
-        self.write_prefixed::<u32>(writer)
+        self.as_slice().write(writer)
+    }
+}
+
+impl<C: ?Sized, T: WriteWith<C>> WriteWith<C> for [T] {
+    fn write_with(&self, writer: &mut impl Write, context: &C) -> Result<()> {
+        u32::try_from(self.len()).map_err(Error::other)?.write(writer)?;
+        self.iter().try_for_each(|item| item.write_with(writer, context))
+    }
+}
+
+/// A u32 count, then each key with its value.
+impl<K: WriteTo, V: WriteTo> WriteTo for BTreeMap<K, V> {
+    fn write(&self, writer: &mut impl Write) -> Result<()> {
+        u32::try_from(self.len()).map_err(Error::other)?.write(writer)?;
+        self.iter().try_for_each(|entry| entry.write(writer))
     }
 }

@@ -1,9 +1,10 @@
 use std::{
+    collections::BTreeMap,
     io::{Cursor, Read, Result},
     mem::MaybeUninit,
 };
 
-use crate::serial::ReadFrom;
+use crate::serial::{PrefixedRead, ReadFrom, ReadWith};
 
 impl ReadFrom for bool {
     fn read(data: &mut Cursor<&[u8]>) -> Result<Self> {
@@ -124,5 +125,38 @@ impl<T: ReadFrom, const N: usize> ReadFrom for [T; N] {
         // SAFETY: every element is written, and `[MaybeUninit<T>; N]` has the
         // layout of `[T; N]`.
         Ok(unsafe { buf.as_ptr().cast::<[T; N]>().read() })
+    }
+}
+
+/// A u32 count of bytes, then UTF-8.
+impl ReadFrom for String {
+    fn read(data: &mut Cursor<&[u8]>) -> Result<Self> {
+        Self::read_prefixed_bound::<u32>(data, usize::MAX)
+    }
+}
+
+/// A u32 count, then the items.
+impl<T: ReadFrom> ReadFrom for Vec<T> {
+    fn read(data: &mut Cursor<&[u8]>) -> Result<Self> {
+        Self::read_prefixed_bound::<u32>(data, usize::MAX)
+    }
+}
+
+impl<C: ?Sized, T: ReadWith<C>> ReadWith<C> for Vec<T> {
+    fn read_with(data: &mut Cursor<&[u8]>, context: &C) -> Result<Self> {
+        (0..u32::read(data)?).map(|_| T::read_with(data, context)).collect()
+    }
+}
+
+impl<A: ReadFrom, B: ReadFrom> ReadFrom for (A, B) {
+    fn read(data: &mut Cursor<&[u8]>) -> Result<Self> {
+        Ok((A::read(data)?, B::read(data)?))
+    }
+}
+
+/// A u32 count, then each key with its value.
+impl<K: ReadFrom + Ord, V: ReadFrom> ReadFrom for BTreeMap<K, V> {
+    fn read(data: &mut Cursor<&[u8]>) -> Result<Self> {
+        Ok(Vec::<(K, V)>::read(data)?.into_iter().collect())
     }
 }
