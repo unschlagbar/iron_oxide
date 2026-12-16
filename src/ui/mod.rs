@@ -51,7 +51,7 @@ mod text;
 mod text_input;
 mod theme;
 mod toggle;
-mod tooltip;
+pub(crate) mod tooltip;
 
 #[macro_use]
 mod building;
@@ -98,7 +98,7 @@ pub use container::Container;
 pub use dropdown::Dropdown;
 pub use image::Image;
 pub use keys::shortcut_key;
-pub use list_view::{ListRow, ListView};
+pub use list_view::{ListRow, ListView, Tone};
 pub use expression::{Unit, parse_number};
 pub use number_field::NumberField;
 pub use overlay::{IconStroke, Overlay, OverlayText, Stroke};

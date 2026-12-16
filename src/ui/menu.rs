@@ -16,7 +16,8 @@ use crate::{
         events::Recipient,
         materials::{MatType, UiInstance},
         overlay::{Stroke, segment},
-        popup::{Anchor, GlyphIcon, LabelRow, Side},
+        popup::{Anchor, LabelRow, Side},
+        tool_button::{IconView, ToolIcon},
         style::line_px,
         widget::Widget,
     },
@@ -321,14 +322,14 @@ impl MenuPanel {
 /// The laid-out texts of one entry.
 struct MenuRow {
     text: LabelRow,
-    icon: GlyphIcon,
+    icon: IconView,
 }
 
 impl Default for MenuRow {
     fn default() -> Self {
         Self {
             text: LabelRow::new(FontSize::Body),
-            icon: GlyphIcon::default(),
+            icon: IconView::default(),
         }
     }
 }
@@ -337,7 +338,7 @@ impl MenuRow {
     fn build(&mut self, icon: Option<char>, label: &str, shortcut: &str, ctx: &mut BuildContext) {
         self.text.build(label, shortcut, ctx);
         if let Some(icon) = icon {
-            self.icon.build(icon, ctx);
+            self.icon.build(ToolIcon::Glyph(icon), ctx);
         }
     }
 }
@@ -486,9 +487,9 @@ impl Widget for MenuPanel {
                 true => colors.text,
                 false => colors.disabled,
             };
-            if entry.shown_icon().is_some() {
+            if let Some(icon) = entry.shown_icon() {
                 let center = Vec2::new(pos.x + INSET_LEFT * 0.5 * scale, top + height * 0.5);
-                row.icon.draw(resources, info, center, label);
+                row.icon.draw(resources, info, ToolIcon::Glyph(icon), center, label);
             }
             row.text.draw(
                 resources,

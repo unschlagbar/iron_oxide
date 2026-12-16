@@ -18,7 +18,8 @@ use crate::{
         events::Recipient,
         materials::{MatType, UiInstance},
         menu::{chevron_down, chevron_right},
-        popup::{GlyphIcon, LabelRow},
+        popup::{LabelRow, Tooltip},
+        tool_button::{IconView, ToolIcon},
         scrollbar::{Bar, wheel_pixels},
         style::line_px,
         text_layout::TextOverflow,
@@ -41,15 +42,27 @@ const ICON: f32 = 22.0;
 
 /// One row: an icon, a label, and dimmed beside it at the right end a detail.
 /// In a tree a row's children are the deeper rows right after it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ListRow {
     pub label: String,
     pub detail: String,
-    /// A glyph of the font, such as an icon.
-    pub icon: Option<char>,
+    pub icon: Option<ToolIcon>,
+    /// The colour of its label and icon.
+    pub tone: Tone,
+    /// Shown when the pointer rests on the row; none when empty.
+    pub tooltip: String,
     pub depth: u16,
     /// Whether its children are hidden.
     pub folded: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tone {
+    #[default]
+    Normal,
+    /// Something left out or not in effect.
+    Dimmed,
+    Error,
 }
 
 /// Rows of the theme's row height in a column that scrolls. One row can be
@@ -75,7 +88,7 @@ pub struct ListView {
     highlight: Option<usize>,
     hovered: Option<usize>,
     /// How far the rows are scrolled up, in physical pixels.
-    scroll: f32,
+    pub(crate) scroll: f32,
     /// The size laid out, the row height, the padding above and below the
     /// rows and the scrollbar's strip, in physical pixels.
     view: Vec2<f32>,
@@ -98,7 +111,7 @@ struct RowText {
     /// The row's room after its indent and icon, in physical pixels.
     width: f32,
     text: LabelRow,
-    icon: GlyphIcon,
+    icon: IconView,
 }
 
 impl Default for ListView {
@@ -143,6 +156,25 @@ impl ListView {
         &self.rows
     }
 
+    /// Replaces the rows with `rows`, kept scrolled where they are and with
+    /// the same row highlighted, its index clamped; equal rows change nothing.
+    /// For rows that are the same list made again, such as after its source
+    /// changed.
+    pub fn replace_rows(ui: &mut Ui, mut element: UiRef, rows: Vec<ListRow>) {
+        let this = unsafe { element.as_mut() }.downcast_mut::<Self>();
+        if this.rows == rows {
+            return;
+        }
+        this.take_rows(rows);
+        this.scroll = this.scroll.clamp(0.0, this.max_scroll());
+        this.highlight = this
+            .highlight
+            .filter(|_| !this.rows.is_empty())
+            .map(|i| this.shown_around(i.min(this.rows.len() - 1)));
+        ui.color_changed();
+        ui.rehover = true;
+    }
+
     /// The rows shown, as indices among all rows.
     pub fn shown(&self) -> &[usize] {
         &self.shown
@@ -158,10 +190,7 @@ impl ListView {
         highlight: Option<usize>,
     ) {
         let this = unsafe { element.as_mut() }.downcast_mut::<Self>();
-        this.rows = rows;
-        this.tree = this.rows.iter().any(|row| row.depth > 0);
-        this.show();
-        this.generation += 1;
+        this.take_rows(rows);
         this.scroll = 0.0;
         this.hovered = None;
         this.highlight = highlight
@@ -172,6 +201,13 @@ impl ListView {
         }
         ui.color_changed();
         ui.rehover = true;
+    }
+
+    fn take_rows(&mut self, rows: Vec<ListRow>) {
+        self.rows = rows;
+        self.tree = self.rows.iter().any(|row| row.depth > 0);
+        self.show();
+        self.generation += 1;
     }
 
     /// Collects the rows whose ancestors are all open.
@@ -297,7 +333,7 @@ impl ListView {
         first.min(self.shown.len())..end.min(self.shown.len())
     }
 
-    fn row_at(&self, element: UiRef, at: Vec2<f32>) -> Option<usize> {
+    fn row_at(&self, element: &UiElement, at: Vec2<f32>) -> Option<usize> {
         let local = at - element.pos;
         if local.x < 0.0 || local.x >= self.rows_width() || local.y < 0.0 {
             return None;
@@ -387,7 +423,7 @@ impl ListView {
                     generation,
                     width,
                     text: row_text(),
-                    icon: GlyphIcon::default(),
+                    icon: IconView::default(),
                 }),
             };
             slot.row = row;
@@ -522,9 +558,14 @@ impl Widget for ListView {
             }
             if let Some(text) = self.text_of(row) {
                 let label = left + self.lead(row, scale);
-                if self.rows[row].icon.is_some() {
+                let color = match self.rows[row].tone {
+                    Tone::Normal => colors.text,
+                    Tone::Dimmed => colors.dim,
+                    Tone::Error => colors.error,
+                };
+                if let Some(icon) = self.rows[row].icon {
                     let center = Vec2::new(label - (ICON * 0.5 * scale).round(), middle);
-                    text.icon.draw(resources, &rows, center, colors.text);
+                    text.icon.draw(resources, &rows, icon, center, color);
                 }
                 let right = element.pos.x + width - inset;
                 text.text.draw(
@@ -534,7 +575,7 @@ impl Widget for ListView {
                     right,
                     top,
                     self.row,
-                    (colors.text, colors.dim),
+                    (color, colors.dim),
                 );
             }
         }
@@ -578,7 +619,7 @@ impl Widget for ListView {
         let (hovered, bar_hovered) = match event {
             UiEvent::HoverEnd => (None, false),
             _ => (
-                self.row_at(element, at),
+                self.row_at(&element, at),
                 self.on_bar(element, at),
             ),
         };
@@ -586,6 +627,9 @@ impl Widget for ListView {
             self.hovered = hovered;
             self.bar_hovered = bar_hovered;
             ui.color_changed();
+            if event != UiEvent::HoverEnd {
+                ui.tooltip_hover(Some(element));
+            }
         }
         match event {
             UiEvent::Press(MouseButton::Left) if bar_hovered => {
@@ -621,6 +665,18 @@ impl Widget for ListView {
             UiEvent::Move | UiEvent::HoverEnd => InputResult::New,
             _ => InputResult::None,
         }
+    }
+
+    fn tooltip_at(&self, element: &UiElement, at: Vec2<f32>) -> Option<(usize, Tooltip)> {
+        let row = self.row_at(element, at)?;
+        let text = &self.rows[row].tooltip;
+        (!text.is_empty()).then(|| {
+            let tooltip = Tooltip {
+                text: text.clone().into(),
+                shortcut: "".into(),
+            };
+            (row, tooltip)
+        })
     }
 
     fn key_event(&mut self, element: UiRef, ui: &mut Ui, event: &KeyEvent) -> InputResult {

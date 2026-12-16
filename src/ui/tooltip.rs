@@ -19,7 +19,7 @@ const BELOW_POINTER: f32 = 22.0;
 
 /// The popup [`Ui`](crate::ui::Ui) shows for an element's [`Tooltip`].
 pub(crate) struct TooltipPanel {
-    tooltip: Tooltip,
+    pub(crate) tooltip: Tooltip,
     row: LabelRow,
     anchor: Anchor,
 }

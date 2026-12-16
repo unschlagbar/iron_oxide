@@ -22,11 +22,72 @@ const ACTIVE_BAR: f32 = 2.0;
 /// A line icon's half size against the theme's icon size.
 const LINE_ICON: f32 = 0.45;
 
-/// What a tool button shows: a glyph of the UI font, or an icon in lines.
-#[derive(Clone, Debug)]
+/// An icon: a glyph of the UI font, or lines. A tool button, a menu item and
+/// a list row show one.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToolIcon {
     Glyph(char),
     Lines(&'static [IconStroke]),
+}
+
+/// A `ToolIcon` laid out and drawn.
+pub(crate) struct IconView {
+    glyph: TextLayout,
+}
+
+impl Default for IconView {
+    fn default() -> Self {
+        Self {
+            glyph: TextLayout {
+                font_size: FontSize::Icon,
+                ..Default::default()
+            },
+        }
+    }
+}
+
+impl IconView {
+    pub fn build(&mut self, icon: ToolIcon, ctx: &mut BuildContext) {
+        if let ToolIcon::Glyph(glyph) = icon {
+            build_text(&mut self.glyph, glyph.encode_utf8(&mut [0; 4]), ctx);
+        }
+    }
+
+    /// Lays it out while drawing, where no `BuildContext` is at hand.
+    pub fn build_with(&mut self, icon: ToolIcon, info: &DrawInfo) {
+        if let ToolIcon::Glyph(glyph) = icon {
+            let size = FontSize::Icon.resolve(&info.theme.metrics);
+            let space = Vec2::new(f32::MAX, f32::MAX);
+            let mut bytes = [0; 4];
+            let text = glyph.encode_utf8(&mut bytes);
+            self.glyph
+                .build_with(text, info.font, size, info.scale_factor, space);
+        }
+    }
+
+    /// Draws `icon`, laid out last, around `center`.
+    pub fn draw(
+        &self,
+        resources: &mut Resources,
+        info: &DrawInfo,
+        icon: ToolIcon,
+        center: Vec2<f32>,
+        color: RGBA,
+    ) {
+        if let ToolIcon::Lines(shape) = icon {
+            let half = info.theme.metrics.icon_size * LINE_ICON * info.scale_factor;
+            draw_icon(&mut resources.ui, info, shape, center, half, color);
+            return;
+        }
+        // Centred on its ink: an icon's line box says nothing about where it sits.
+        let Some(glyph) = self.glyph.glyphs.first() else {
+            return;
+        };
+        let at = (center - glyph.pos - glyph.size * 0.5).round();
+        let font = self.glyph.font(info.font);
+        let mut batch = resources.ui.batch_data::<MSDFVertex>(font.material(), info);
+        self.glyph.push_glyphs(&mut batch, font, at, |_| color);
+    }
 }
 
 /// A square toolbar button showing an icon, the
@@ -36,7 +97,7 @@ pub enum ToolIcon {
 pub struct ToolButton {
     pub message: u16,
     icon: ToolIcon,
-    glyph: TextLayout,
+    view: IconView,
     active: bool,
     enabled: bool,
     hovered: bool,
@@ -48,10 +109,7 @@ impl ToolButton {
         Self {
             message,
             icon,
-            glyph: TextLayout {
-                font_size: FontSize::Icon,
-                ..Default::default()
-            },
+            view: IconView::default(),
             active: false,
             enabled: true,
             hovered: false,
@@ -84,9 +142,7 @@ impl Widget for ToolButton {
     }
 
     fn build_size(&mut self, _: &mut [UiElement], ctx: &mut BuildContext) {
-        if let ToolIcon::Glyph(glyph) = self.icon {
-            build_text(&mut self.glyph, glyph.encode_utf8(&mut [0; 4]), ctx);
-        }
+        self.view.build(self.icon, ctx);
         let side = Self::side(ctx);
         let size = Vec2::new(side, side);
         ctx.place(size, Vec2::zero());
@@ -146,19 +202,7 @@ impl Widget for ToolButton {
             false => colors.disabled,
         };
         let center = element.pos + element.size.into_f32() * 0.5;
-        if let ToolIcon::Lines(shape) = self.icon {
-            let half = info.theme.metrics.icon_size * LINE_ICON * scale;
-            draw_icon(&mut resources.ui, info, shape, center, half, color);
-            return;
-        }
-        // Centred on its ink: an icon's line box says nothing about where it sits.
-        let Some(glyph) = self.glyph.glyphs.first() else {
-            return;
-        };
-        let at = (center - glyph.pos - glyph.size * 0.5).round();
-        let font = self.glyph.font(info.font);
-        let mut batch = resources.ui.batch_data::<MSDFVertex>(font.material(), info);
-        self.glyph.push_glyphs(&mut batch, font, at, |_| color);
+        self.view.draw(resources, info, self.icon, center, color);
     }
 
     fn interaction(&mut self, element: UiRef, ui: &mut Ui, event: UiEvent) -> InputResult {

@@ -6,7 +6,7 @@ use crate::{
     graphics::Resources,
     primitives::Vec2,
     ui::{
-        BuildContext, InputResult, Ui, UiElement, UiEvent, UiRef,
+        BuildContext, InputResult, Tooltip, Ui, UiElement, UiEvent, UiRef,
         element::{DrawInfo, ElementFlags},
     },
 };
@@ -45,6 +45,14 @@ pub trait Widget: Any + 'static {
     /// `UiEvent::Focus`, its keys, and `UiEvent::End` when the focus leaves.
     fn focusable(&self) -> Focusable {
         Focusable::No
+    }
+
+    /// A tooltip of the part of it at `at` (a list's row), with a key that
+    /// names that part; it goes before the element's own
+    /// (`UiElement::with_tooltip`). A widget that has them calls
+    /// `Ui::tooltip_hover` when the part under the pointer changes.
+    fn tooltip_at(&self, element: &UiElement, at: Vec2<f32>) -> Option<(usize, Tooltip)> {
+        None
     }
 }
 

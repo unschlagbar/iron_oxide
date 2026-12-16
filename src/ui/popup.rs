@@ -67,8 +67,9 @@ enum PopupOp {
 
 #[derive(Default)]
 struct TooltipState {
-    /// The element whose tooltip is waiting or shown.
-    owner: Option<usize>,
+    /// The element whose tooltip is waiting or shown, and the part of it
+    /// whose own tooltip it is (`Widget::tooltip_at`).
+    owner: Option<(usize, Option<usize>)>,
     due: Option<Instant>,
     shown: Option<usize>,
     hidden_at: Option<Instant>,
@@ -187,49 +188,6 @@ impl LabelRow {
             .push_glyphs(&mut batch, font, Vec2::new(x, y(&self.shortcut)), |_| {
                 colors.1
             });
-    }
-}
-
-/// One glyph of the font shown as an icon: a menu's or a list row's.
-pub(crate) struct GlyphIcon {
-    layout: TextLayout,
-}
-
-impl Default for GlyphIcon {
-    fn default() -> Self {
-        Self {
-            layout: TextLayout {
-                font_size: FontSize::Icon,
-                ..Default::default()
-            },
-        }
-    }
-}
-
-impl GlyphIcon {
-    pub fn build(&mut self, icon: char, ctx: &mut BuildContext) {
-        build_text(&mut self.layout, icon.encode_utf8(&mut [0; 4]), ctx);
-    }
-
-    /// Lays it out while drawing, where no `BuildContext` is at hand.
-    pub fn build_with(&mut self, icon: char, info: &DrawInfo) {
-        let size = FontSize::Icon.resolve(&info.theme.metrics);
-        let space = Vec2::new(f32::MAX, f32::MAX);
-        let mut bytes = [0; 4];
-        let text = icon.encode_utf8(&mut bytes);
-        self.layout
-            .build_with(text, info.font, size, info.scale_factor, space);
-    }
-
-    pub fn draw(&self, resources: &mut Resources, info: &DrawInfo, center: Vec2<f32>, color: RGBA) {
-        // Centred on its ink: an icon's line box says nothing about where it sits.
-        let Some(glyph) = self.layout.glyphs.first() else {
-            return;
-        };
-        let at = (center - glyph.pos - glyph.size * 0.5).round();
-        let font = self.layout.font(info.font);
-        let mut batch = resources.ui.batch_data::<MSDFVertex>(font.material(), info);
-        self.layout.push_glyphs(&mut batch, font, at, |_| color);
     }
 }
 
@@ -458,13 +416,20 @@ impl Ui {
     /// The hover moved to `hovered`: its tooltip, or its nearest ancestor's,
     /// starts waiting, and a tooltip shown for another element closes.
     pub(crate) fn tooltip_hover(&mut self, hovered: Option<UiRef>) {
-        let mut owner = hovered;
-        while let Some(element) = owner
-            && element.tooltip.is_none()
-        {
-            owner = element.parent;
+        let at = self.cursor_pos.into_f32();
+        let mut owner = None;
+        let mut next = hovered;
+        while let Some(element) = next {
+            if let Some((part, _)) = element.widget.tooltip_at(&element, at) {
+                owner = Some((element.id, Some(part)));
+                break;
+            }
+            if element.tooltip.is_some() {
+                owner = Some((element.id, None));
+                break;
+            }
+            next = element.parent;
         }
-        let owner = owner.map(|o| o.id);
         let state = &mut self.popups.tooltip;
         if owner == state.owner {
             return;
@@ -507,10 +472,22 @@ impl Ui {
             return;
         }
         state.due = None;
-        let Some(owner) = state.owner.and_then(|id| self.get_element(id)) else {
+        let Some((id, part)) = state.owner else {
             return;
         };
-        let Some(tooltip) = owner.tooltip.as_deref().cloned() else {
+        let Some(owner) = self.get_element(id) else {
+            return;
+        };
+        let at = self.cursor_pos.into_f32();
+        let tooltip = match part {
+            Some(part) => owner
+                .widget
+                .tooltip_at(&owner, at)
+                .filter(|(at_part, _)| *at_part == part)
+                .map(|(_, tooltip)| tooltip),
+            None => owner.tooltip.as_deref().cloned(),
+        };
+        let Some(tooltip) = tooltip else {
             return;
         };
         let panel = TooltipPanel::new(tooltip, self.cursor_pos.into_f32(), self.scale_factor);

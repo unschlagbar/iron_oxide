@@ -1,4 +1,7 @@
-use std::rc::Rc;
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use winit::{
     event::MouseButton,
@@ -7,7 +10,10 @@ use winit::{
 
 use crate::{
     primitives::Vec2,
-    ui::{ElementBuilder, Font, Layer, ListRow, ListView, Ui, UiEvent, UiRef},
+    ui::{
+        ElementBuilder, Font, Layer, ListRow, ListView, Ui, UiEvent, UiRef,
+        tooltip::TooltipPanel,
+    },
 };
 
 const MESSAGE: u16 = 5;
@@ -154,4 +160,47 @@ fn a_flat_list_reports_as_before() {
     key(&mut ui, &mut list, NamedKey::ArrowLeft);
     key(&mut ui, &mut list, NamedKey::ArrowUp);
     assert_eq!(events(&mut ui), [UiEvent::Choice(0)]);
+}
+
+/// The text of the tooltip shown, if one is.
+fn tooltip(ui: &Ui) -> Option<String> {
+    ui.elements
+        .iter()
+        .filter(|root| root.layer() == Layer::Tooltip)
+        .find_map(|root| root.downcast_ref::<TooltipPanel>())
+        .map(|panel| panel.tooltip.text.to_string())
+}
+
+fn rest_on(ui: &mut Ui, position: i16) {
+    ui.handle_input(Vec2::new(200, PAD + position * ROW + ROW / 2), UiEvent::Move);
+    ui.run_due(Instant::now() + Duration::from_secs(2));
+    ui.settle();
+}
+
+/// A row with a tooltip shows it where the pointer rests; moving to a row
+/// without one hides it.
+#[test]
+fn a_row_shows_its_own_tooltip() {
+    let mut rows = tree();
+    rows[2].tooltip = "its sketch is gone".into();
+    let (mut ui, _list) = open(rows, None);
+    rest_on(&mut ui, 2);
+    assert_eq!(tooltip(&ui).as_deref(), Some("its sketch is gone"));
+    rest_on(&mut ui, 1);
+    assert_eq!(tooltip(&ui), None);
+}
+
+/// Rows made again keep the scroll and the highlight.
+#[test]
+fn replaced_rows_keep_the_scroll_and_the_highlight() {
+    let rows = |suffix: &str| (0..50).map(|i| row(&format!("Row {i}{suffix}"), 0)).collect();
+    let (mut ui, list) = open(rows(""), Some(40));
+    let scrolled = view(&list).scroll;
+    assert!(scrolled > 0.0);
+    ListView::replace_rows(&mut ui, list, rows(" changed"));
+    assert_eq!((view(&list).scroll, view(&list).highlighted()), (scrolled, Some(40)));
+    assert_eq!(view(&list).rows()[40].label, "Row 40 changed");
+
+    ListView::replace_rows(&mut ui, list, rows("")[..10].to_vec());
+    assert_eq!((view(&list).scroll, view(&list).highlighted()), (0.0, Some(9)));
 }
