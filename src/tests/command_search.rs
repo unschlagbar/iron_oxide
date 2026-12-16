@@ -15,6 +15,7 @@ fn open() -> Ui {
     let row = |label: &str, key: &str| ListRow {
         label: label.into(),
         detail: key.into(),
+        ..Default::default()
     };
     let rows = vec![row("Line", "L"), row("Circle", "C"), row("Box select", "B"), row("Select all", "Ctrl+A")];
     ui.open_search("Commands", rows, MESSAGE);

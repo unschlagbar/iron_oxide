@@ -14,12 +14,10 @@ use crate::{
         BuildContext, DrawInfo, FontSize, InputResult, Shadow, Ui, UiElement, UiEvent, UiRef,
         control,
         events::Recipient,
-        materials::MSDFVertex,
         materials::{MatType, UiInstance},
         overlay::{Stroke, segment},
-        popup::{Anchor, LabelRow, Side, build_text},
+        popup::{Anchor, GlyphIcon, LabelRow, Side},
         style::line_px,
-        text_layout::TextLayout,
         widget::Widget,
     },
 };
@@ -323,17 +321,14 @@ impl MenuPanel {
 /// The laid-out texts of one entry.
 struct MenuRow {
     text: LabelRow,
-    icon: TextLayout,
+    icon: GlyphIcon,
 }
 
 impl Default for MenuRow {
     fn default() -> Self {
         Self {
             text: LabelRow::new(FontSize::Body),
-            icon: TextLayout {
-                font_size: FontSize::Icon,
-                ..Default::default()
-            },
+            icon: GlyphIcon::default(),
         }
     }
 }
@@ -342,25 +337,8 @@ impl MenuRow {
     fn build(&mut self, icon: Option<char>, label: &str, shortcut: &str, ctx: &mut BuildContext) {
         self.text.build(label, shortcut, ctx);
         if let Some(icon) = icon {
-            build_text(&mut self.icon, icon.encode_utf8(&mut [0; 4]), ctx);
+            self.icon.build(icon, ctx);
         }
-    }
-
-    fn draw_icon(
-        &self,
-        resources: &mut Resources,
-        info: &DrawInfo,
-        center: Vec2<f32>,
-        color: RGBA,
-    ) {
-        // Centred on its ink: an icon's line box says nothing about where it sits.
-        let Some(glyph) = self.icon.glyphs.first() else {
-            return;
-        };
-        let at = (center - glyph.pos - glyph.size * 0.5).round();
-        let font = self.icon.font(info.font);
-        let mut batch = resources.ui.batch_data::<MSDFVertex>(font.material(), info);
-        self.icon.push_glyphs(&mut batch, font, at, |_| color);
     }
 }
 
@@ -510,7 +488,7 @@ impl Widget for MenuPanel {
             };
             if entry.shown_icon().is_some() {
                 let center = Vec2::new(pos.x + INSET_LEFT * 0.5 * scale, top + height * 0.5);
-                row.draw_icon(resources, info, center, label);
+                row.icon.draw(resources, info, center, label);
             }
             row.text.draw(
                 resources,

@@ -190,6 +190,49 @@ impl LabelRow {
     }
 }
 
+/// One glyph of the font shown as an icon: a menu's or a list row's.
+pub(crate) struct GlyphIcon {
+    layout: TextLayout,
+}
+
+impl Default for GlyphIcon {
+    fn default() -> Self {
+        Self {
+            layout: TextLayout {
+                font_size: FontSize::Icon,
+                ..Default::default()
+            },
+        }
+    }
+}
+
+impl GlyphIcon {
+    pub fn build(&mut self, icon: char, ctx: &mut BuildContext) {
+        build_text(&mut self.layout, icon.encode_utf8(&mut [0; 4]), ctx);
+    }
+
+    /// Lays it out while drawing, where no `BuildContext` is at hand.
+    pub fn build_with(&mut self, icon: char, info: &DrawInfo) {
+        let size = FontSize::Icon.resolve(&info.theme.metrics);
+        let space = Vec2::new(f32::MAX, f32::MAX);
+        let mut bytes = [0; 4];
+        let text = icon.encode_utf8(&mut bytes);
+        self.layout
+            .build_with(text, info.font, size, info.scale_factor, space);
+    }
+
+    pub fn draw(&self, resources: &mut Resources, info: &DrawInfo, center: Vec2<f32>, color: RGBA) {
+        // Centred on its ink: an icon's line box says nothing about where it sits.
+        let Some(glyph) = self.layout.glyphs.first() else {
+            return;
+        };
+        let at = (center - glyph.pos - glyph.size * 0.5).round();
+        let font = self.layout.font(info.font);
+        let mut batch = resources.ui.batch_data::<MSDFVertex>(font.material(), info);
+        self.layout.push_glyphs(&mut batch, font, at, |_| color);
+    }
+}
+
 /// Lays `text` out unless the glyphs standing already are its layout.
 pub(crate) fn build_text(layout: &mut TextLayout, text: &str, ctx: &mut BuildContext) {
     if !layout.is_current(text, ctx) || layout.built_len == 0 {

@@ -283,11 +283,12 @@ fn row(entry: &Entry) -> ListRow {
     match entry.folder {
         true => ListRow {
             label: format!("{}{MAIN_SEPARATOR}", entry.name),
-            detail: String::new(),
+            ..Default::default()
         },
         false => ListRow {
             label: entry.name.clone(),
             detail: size_text(entry.size),
+            ..Default::default()
         },
     }
 }

@@ -1,5 +1,5 @@
 //! A list of rows that lays out and draws only the rows in view, so it holds
-//! any number of them.
+//! any number of them. Its rows can be a tree whose parents fold.
 
 use std::{ops::Range, time::Instant};
 
@@ -14,9 +14,11 @@ use crate::{
     ui::{
         BuildContext, DrawInfo, FontSize, InputResult, Ui, UiElement, UiEvent, UiRef, UiUnit,
         click::ClickCounter,
+        control,
         events::Recipient,
         materials::{MatType, UiInstance},
-        popup::LabelRow,
+        menu::{chevron_down, chevron_right},
+        popup::{GlyphIcon, LabelRow},
         scrollbar::{Bar, wheel_pixels},
         style::line_px,
         text_layout::TextOverflow,
@@ -31,18 +33,34 @@ const INSET: f32 = 10.0;
 const DETAIL_GAP: f32 = 24.0;
 /// The accent bar at the start of the highlighted row.
 const HIGHLIGHT_BAR: f32 = 2.0;
+/// How far each level of a tree is indented, and the columns of the fold's
+/// chevron and of an icon.
+const INDENT: f32 = 16.0;
+const CHEVRON: f32 = 16.0;
+const ICON: f32 = 22.0;
 
-/// One row: a label, and dimmed beside it at the right end a detail.
+/// One row: an icon, a label, and dimmed beside it at the right end a detail.
+/// In a tree a row's children are the deeper rows right after it.
 #[derive(Clone, Debug, Default)]
 pub struct ListRow {
     pub label: String,
     pub detail: String,
+    /// A glyph of the font, such as an icon.
+    pub icon: Option<char>,
+    pub depth: u16,
+    /// Whether its children are hidden.
+    pub folded: bool,
 }
 
 /// Rows of the theme's row height in a column that scrolls. One row can be
 /// highlighted: a click highlights it and reports `UiEvent::Choice` with its
-/// index, a double click reports `UiEvent::Submit`, and Up, Down, Page Up and
-/// Page Down move the highlight, reporting `Choice`.
+/// index among all rows, a double click reports `UiEvent::Submit`, and Up,
+/// Down, Page Up and Page Down move the highlight, reporting `Choice`.
+///
+/// Rows of a depth above 0 make a tree: each parent has a chevron, a click
+/// on which folds or opens it, as Left and Right do on the highlighted row
+/// (else they highlight its parent or its first child); a fold reports
+/// `UiEvent::Fold`.
 pub struct ListView {
     pub width: UiUnit,
     pub height: UiUnit,
@@ -50,6 +68,10 @@ pub struct ListView {
     /// The element its reports go to instead of the application.
     pub(crate) owner: Option<usize>,
     rows: Vec<ListRow>,
+    /// The rows whose ancestors are all open, in order.
+    shown: Vec<usize>,
+    /// Whether any row has a depth, so parents get a chevron's column.
+    tree: bool,
     highlight: Option<usize>,
     hovered: Option<usize>,
     /// How far the rows are scrolled up, in physical pixels.
@@ -73,9 +95,10 @@ pub struct ListView {
 struct RowText {
     row: usize,
     generation: u64,
-    /// The label's room, in physical pixels.
+    /// The row's room after its indent and icon, in physical pixels.
     width: f32,
     text: LabelRow,
+    icon: GlyphIcon,
 }
 
 impl Default for ListView {
@@ -86,6 +109,8 @@ impl Default for ListView {
             message: 0,
             owner: None,
             rows: Vec::new(),
+            shown: Vec::new(),
+            tree: false,
             highlight: None,
             hovered: None,
             scroll: 0.0,
@@ -118,8 +143,14 @@ impl ListView {
         &self.rows
     }
 
+    /// The rows shown, as indices among all rows.
+    pub fn shown(&self) -> &[usize] {
+        &self.shown
+    }
+
     /// Shows `rows` from the top, with `highlight` highlighted and scrolled
-    /// into view, without reporting it. `element` is the list.
+    /// into view, without reporting it; a highlight inside a folded row
+    /// highlights the outermost folded row around it. `element` is the list.
     pub fn set_rows(
         ui: &mut Ui,
         mut element: UiRef,
@@ -128,10 +159,14 @@ impl ListView {
     ) {
         let this = unsafe { element.as_mut() }.downcast_mut::<Self>();
         this.rows = rows;
+        this.tree = this.rows.iter().any(|row| row.depth > 0);
+        this.show();
         this.generation += 1;
         this.scroll = 0.0;
         this.hovered = None;
-        this.highlight = highlight.filter(|&i| i < this.rows.len());
+        this.highlight = highlight
+            .filter(|&i| i < this.rows.len())
+            .map(|i| this.shown_around(i));
         if let Some(i) = this.highlight {
             this.reveal(i);
         }
@@ -139,8 +174,70 @@ impl ListView {
         ui.rehover = true;
     }
 
+    /// Collects the rows whose ancestors are all open.
+    fn show(&mut self) {
+        self.shown.clear();
+        let mut hidden_below = None;
+        for (i, row) in self.rows.iter().enumerate() {
+            if let Some(depth) = hidden_below {
+                if row.depth > depth {
+                    continue;
+                }
+                hidden_below = None;
+            }
+            self.shown.push(i);
+            if row.folded {
+                hidden_below = Some(row.depth);
+            }
+        }
+    }
+
+    /// Where `row` is among the rows shown.
+    fn position(&self, row: usize) -> Option<usize> {
+        self.shown.binary_search(&row).ok()
+    }
+
+    /// `row`, or the shown row it is folded into.
+    fn shown_around(&self, row: usize) -> usize {
+        let at = self.shown.partition_point(|&i| i <= row);
+        self.shown[at - 1]
+    }
+
+    fn has_children(&self, row: usize) -> bool {
+        self.rows
+            .get(row + 1)
+            .is_some_and(|next| next.depth > self.rows[row].depth)
+    }
+
+    fn parent(&self, row: usize) -> Option<usize> {
+        let depth = self.rows[row].depth;
+        self.rows[..row].iter().rposition(|other| other.depth < depth)
+    }
+
+    /// Folds or opens `row`, reporting it; a highlight it hides moves to it.
+    fn fold(&mut self, element: UiRef, ui: &mut Ui, row: usize, folded: bool) {
+        self.rows[row].folded = folded;
+        self.show();
+        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+        ui.color_changed();
+        ui.rehover = true;
+        self.report(element, ui, UiEvent::Fold { row, folded });
+        if self.highlight.is_some_and(|i| self.position(i).is_none()) {
+            self.highlight_row(element, ui, row);
+        }
+    }
+
+    fn lead(&self, row: usize, scale: f32) -> f32 {
+        lead(&self.rows[row], self.tree, scale)
+    }
+
+    /// The middle of `row`'s chevron, from the row's left after the inset.
+    fn chevron_middle(&self, row: usize, scale: f32) -> f32 {
+        ((self.rows[row].depth as f32 * INDENT + CHEVRON * 0.5) * scale).round()
+    }
+
     fn content(&self) -> f32 {
-        self.rows.len() as f32 * self.row + 2.0 * self.pad
+        self.shown.len() as f32 * self.row + 2.0 * self.pad
     }
 
     fn overflows(&self) -> bool {
@@ -155,8 +252,9 @@ impl ListView {
         }
     }
 
-    fn top_of(&self, element: UiRef, row: usize) -> f32 {
-        element.pos.y + self.pad + row as f32 * self.row - self.scroll
+    /// The top of the row shown at `position`.
+    fn top_of(&self, element: UiRef, position: usize) -> f32 {
+        element.pos.y + self.pad + position as f32 * self.row - self.scroll
     }
 
     fn max_scroll(&self) -> f32 {
@@ -175,9 +273,12 @@ impl ListView {
         true
     }
 
-    /// Scrolls by the least that shows `row`.
+    /// Scrolls by the least that shows `row`, which is shown.
     fn reveal(&mut self, row: usize) {
-        let top = self.pad + row as f32 * self.row;
+        let Some(position) = self.position(row) else {
+            return;
+        };
+        let top = self.pad + position as f32 * self.row;
         if top - self.pad < self.scroll {
             self.scroll = top - self.pad;
         } else if top + self.row + self.pad > self.scroll + self.view.y {
@@ -186,14 +287,14 @@ impl ListView {
         self.scroll = self.scroll.clamp(0.0, self.max_scroll());
     }
 
-    /// The rows wholly or partly in view.
+    /// The positions among the rows shown wholly or partly in view.
     fn visible(&self) -> Range<usize> {
         if self.row <= 0.0 {
             return 0..0;
         }
         let first = ((self.scroll - self.pad) / self.row).floor().max(0.0) as usize;
         let end = ((self.scroll + self.view.y - self.pad) / self.row).ceil().max(0.0) as usize;
-        first.min(self.rows.len())..end.min(self.rows.len())
+        first.min(self.shown.len())..end.min(self.shown.len())
     }
 
     fn row_at(&self, element: UiRef, at: Vec2<f32>) -> Option<usize> {
@@ -205,8 +306,20 @@ impl ListView {
             return None;
         }
         let y = local.y + self.scroll - self.pad;
-        let row = (y / self.row).floor();
-        (row >= 0.0 && (row as usize) < self.rows.len()).then_some(row as usize)
+        let position = (y / self.row).floor();
+        (position >= 0.0)
+            .then(|| self.shown.get(position as usize).copied())
+            .flatten()
+    }
+
+    /// Whether `at` is on `row`'s chevron.
+    fn on_chevron(&self, element: UiRef, row: usize, at: Vec2<f32>, scale: f32) -> bool {
+        if !self.tree || !self.has_children(row) {
+            return false;
+        }
+        let inset = (INSET * scale).round();
+        let middle = element.pos.x + inset + self.chevron_middle(row, scale);
+        (at.x - middle).abs() <= CHEVRON * 0.5 * scale
     }
 
     fn bar(&self, element: UiRef, scale: f32) -> Option<Bar> {
@@ -242,26 +355,31 @@ impl ListView {
         Recipient::of(self.message, self.owner).send(ui, &element, event);
     }
 
-    /// Lays out the texts of the rows in `range` that have none yet, in the
-    /// slots of rows no longer shown.
+    /// Lays out the texts of the rows shown at `range` that have none yet,
+    /// in the slots of rows out of view. `width` is the rows' room.
     fn lay_out(&mut self, range: Range<usize>, width: f32, info: &DrawInfo) {
         let size = FontSize::Body.resolve(&info.theme.metrics);
         let physical = size * info.scale_factor;
         let generation = self.generation;
-        let current = |text: &RowText, row: usize| {
-            text.row == row
-                && text.generation == generation
-                && text.width == width
+        let (rows, shown, tree) = (&self.rows, &self.shown, self.tree);
+        let room = |row: usize| width - lead(&rows[row], tree, info.scale_factor);
+        let current = |text: &RowText| {
+            text.generation == generation
+                && text.width == room(text.row)
                 && text.text.label.built_font_size == physical
         };
+        let in_view = |row: usize| shown.binary_search(&row).is_ok_and(|at| range.contains(&at));
         let gap = DETAIL_GAP * info.scale_factor;
-        for row in range.clone() {
-            if self.texts.iter().any(|text| current(text, row)) {
+        for at in range.clone() {
+            let row = shown[at];
+            if self.texts.iter().any(|text| text.row == row && current(text)) {
                 continue;
             }
-            let free = self.texts.iter().position(|text| {
-                !range.contains(&text.row) || text.generation != generation || text.width != width
-            });
+            let width = room(row);
+            let free = self
+                .texts
+                .iter()
+                .position(|text| !in_view(text.row) || !current(text));
             let slot = match free {
                 Some(i) => &mut self.texts[i],
                 None => self.texts.push_mut(RowText {
@@ -269,12 +387,21 @@ impl ListView {
                     generation,
                     width,
                     text: row_text(),
+                    icon: GlyphIcon::default(),
                 }),
             };
             slot.row = row;
             slot.generation = generation;
             slot.width = width;
-            let ListRow { label, detail } = &self.rows[row];
+            let ListRow {
+                label,
+                detail,
+                icon,
+                ..
+            } = &rows[row];
+            if let Some(icon) = icon {
+                slot.icon.build_with(*icon, info);
+            }
             let text = &mut slot.text;
             let space = Vec2::new(width, f32::MAX);
             text.shortcut
@@ -285,12 +412,23 @@ impl ListView {
         }
     }
 
-    fn text_of(&self, row: usize) -> Option<&LabelRow> {
+    fn text_of(&self, row: usize) -> Option<&RowText> {
         self.texts
             .iter()
             .find(|text| text.row == row && text.generation == self.generation)
-            .map(|text| &text.text)
     }
+}
+
+/// The room before a row's label: its indent, its chevron and its icon.
+fn lead(row: &ListRow, tree: bool, scale: f32) -> f32 {
+    let mut lead = row.depth as f32 * INDENT;
+    if tree {
+        lead += CHEVRON;
+    }
+    if row.icon.is_some() {
+        lead += ICON;
+    }
+    (lead * scale).round()
 }
 
 fn row_text() -> LabelRow {
@@ -338,10 +476,13 @@ impl Widget for ListView {
         let range = self.visible();
         self.lay_out(range.clone(), width - 2.0 * inset, info);
 
+        let mark = control::mark_size(info);
         let mut rows = info.inner(info.z_index);
         rows.clip(element.pos, Vec2::new(width, self.view.y));
-        for row in range {
-            let top = self.top_of(element, row);
+        for at in range {
+            let row = self.shown[at];
+            let top = self.top_of(element, at);
+            let middle = top + self.row * 0.5;
             let highlighted = self.highlight == Some(row);
             if highlighted || self.hovered == Some(row) {
                 resources.ui.add(
@@ -371,13 +512,25 @@ impl Widget for ListView {
                     &rows,
                 );
             }
+            let left = element.pos.x + inset;
+            if self.tree && self.has_children(row) {
+                let center = Vec2::new(left + self.chevron_middle(row, scale), middle);
+                match self.rows[row].folded {
+                    true => chevron_right(&mut resources.ui, &rows, center, mark, colors.dim),
+                    false => chevron_down(&mut resources.ui, &rows, center, mark, colors.dim),
+                }
+            }
             if let Some(text) = self.text_of(row) {
-                let left = element.pos.x + inset;
+                let label = left + self.lead(row, scale);
+                if self.rows[row].icon.is_some() {
+                    let center = Vec2::new(label - (ICON * 0.5 * scale).round(), middle);
+                    text.icon.draw(resources, &rows, center, colors.text);
+                }
                 let right = element.pos.x + width - inset;
-                text.draw(
+                text.text.draw(
                     resources,
                     &rows,
-                    left,
+                    label,
                     right,
                     top,
                     self.row,
@@ -453,6 +606,11 @@ impl Widget for ListView {
                 let Some(row) = hovered else {
                     return InputResult::New;
                 };
+                if self.on_chevron(element, row, at, scale) {
+                    let folded = !self.rows[row].folded;
+                    self.fold(element, ui, row, folded);
+                    return InputResult::New;
+                }
                 let clicks = self.clicks.click(at, Instant::now());
                 self.highlight_row(element, ui, row);
                 if clicks == 2 {
@@ -466,12 +624,39 @@ impl Widget for ListView {
     }
 
     fn key_event(&mut self, element: UiRef, ui: &mut Ui, event: &KeyEvent) -> InputResult {
-        if event.state != ElementState::Pressed || self.rows.is_empty() {
+        if event.state != ElementState::Pressed {
             return InputResult::None;
         }
-        let last = self.rows.len() - 1;
+        self.key(element, ui, &event.logical_key)
+    }
+}
+
+impl ListView {
+    /// Takes a pressed key.
+    pub(crate) fn key(&mut self, element: UiRef, ui: &mut Ui, key: &Key) -> InputResult {
+        if self.shown.is_empty() {
+            return InputResult::None;
+        }
+        if let (Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight), Some(row)) =
+            (key, self.highlight)
+        {
+            let open = self.has_children(row) && !self.rows[row].folded;
+            match key {
+                Key::Named(NamedKey::ArrowLeft) if open => self.fold(element, ui, row, true),
+                Key::Named(NamedKey::ArrowLeft) => match self.parent(row) {
+                    Some(parent) => self.highlight_row(element, ui, parent),
+                    None => return InputResult::None,
+                },
+                _ if open => self.highlight_row(element, ui, row + 1),
+                _ if self.has_children(row) => self.fold(element, ui, row, false),
+                _ => return InputResult::None,
+            }
+            return InputResult::New;
+        }
+        let last = self.shown.len() - 1;
         let page = ((self.view.y - 2.0 * self.pad) / self.row).floor().max(1.0) as usize;
-        let target = match (&event.logical_key, self.highlight) {
+        let at = self.highlight.and_then(|row| self.position(row));
+        let target = match (key, at) {
             (Key::Named(NamedKey::ArrowDown), None) => 0,
             (Key::Named(NamedKey::ArrowUp), None) => last,
             (Key::Named(NamedKey::PageDown), None) => page.min(last),
@@ -482,7 +667,7 @@ impl Widget for ListView {
             (Key::Named(NamedKey::PageUp), Some(i)) => i.saturating_sub(page),
             _ => return InputResult::None,
         };
-        self.highlight_row(element, ui, target);
+        self.highlight_row(element, ui, self.shown[target]);
         InputResult::New
     }
 }

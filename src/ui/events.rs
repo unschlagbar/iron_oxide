@@ -36,6 +36,8 @@ pub enum UiEvent {
     Choice(usize),
     /// A menu item was chosen, by its id.
     Menu(u16),
+    /// A row of a tree list was folded or opened, by its index among all rows.
+    Fold { row: usize, folded: bool },
     /// The file dialog chose a file; [`Ui::take_chosen_file`] has it.
     ///
     /// [`Ui::take_chosen_file`]: crate::ui::Ui::take_chosen_file
