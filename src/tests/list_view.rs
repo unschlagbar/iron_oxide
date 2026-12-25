@@ -204,3 +204,18 @@ fn replaced_rows_keep_the_scroll_and_the_highlight() {
     ListView::replace_rows(&mut ui, list, rows("")[..10].to_vec());
     assert_eq!((view(&list).scroll, view(&list).highlighted()), (0.0, Some(9)));
 }
+
+/// The application highlights a row: it scrolls into view, nothing is
+/// reported, and none takes the highlight away.
+#[test]
+fn a_set_highlight_is_revealed_and_not_reported() {
+    let (mut ui, list) = open((0..50).map(|i| row(&format!("Row {i}"), 0)).collect(), None);
+    while ui.pop_event().is_some() {}
+    ListView::set_highlight(&mut ui, list, Some(40));
+    let scrolled = view(&list).scroll;
+    assert!(scrolled > 0.0);
+    assert_eq!(view(&list).highlighted(), Some(40));
+    ListView::set_highlight(&mut ui, list, None);
+    assert_eq!((view(&list).scroll, view(&list).highlighted()), (scrolled, None));
+    assert!(ui.pop_event().is_none());
+}

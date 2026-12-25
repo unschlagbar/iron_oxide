@@ -203,6 +203,25 @@ impl ListView {
         ui.rehover = true;
     }
 
+    /// Highlights `highlight` and scrolls it into view, without reporting
+    /// it; a row inside a folded one highlights the outermost folded row
+    /// around it. Changes nothing when it is highlighted already.
+    pub fn set_highlight(ui: &mut Ui, mut element: UiRef, highlight: Option<usize>) {
+        let this = unsafe { element.as_mut() }.downcast_mut::<Self>();
+        let highlight = highlight
+            .filter(|&i| i < this.rows.len())
+            .map(|i| this.shown_around(i));
+        if this.highlight == highlight {
+            return;
+        }
+        this.highlight = highlight;
+        if let Some(i) = highlight {
+            this.reveal(i);
+        }
+        ui.color_changed();
+        ui.rehover = true;
+    }
+
     fn take_rows(&mut self, rows: Vec<ListRow>) {
         self.rows = rows;
         self.tree = self.rows.iter().any(|row| row.depth > 0);
