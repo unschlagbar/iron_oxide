@@ -16,6 +16,7 @@ mod texture_atlas;
 mod vertex_description;
 mod vk_base;
 mod window_background;
+mod window_outline;
 
 pub use asset_manager::AssetManager;
 pub use image::VulkanImage;
@@ -30,6 +31,7 @@ pub use texture_atlas::TextureAtlas;
 pub use vertex_description::VertexDescription;
 pub use vk_base::{DeviceConfig, GpuPreference, PresentFeedback, VkBase};
 pub use window_background::set_window_background;
+pub use window_outline::WindowOutline;
 
 pub use draw_list::{Batch, DrawList};
 pub use host_buffer::{HostBuffer, allocate, as_bytes, find_memory_type};
