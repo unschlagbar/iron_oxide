@@ -219,3 +219,66 @@ fn a_set_highlight_is_revealed_and_not_reported() {
     assert_eq!((view(&list).scroll, view(&list).highlighted()), (scrolled, None));
     assert!(ui.pop_event().is_none());
 }
+
+/// The middle of the row shown at `position`.
+fn on_row(position: i16) -> Vec2<i16> {
+    Vec2::new(100, PAD + position * ROW + ROW / 2)
+}
+
+/// Rows 0 to 4, of which row 2 can be dragged.
+fn draggable() -> (Ui, UiRef) {
+    let mut rows: Vec<ListRow> = (0..5).map(|i| row(&format!("Row {i}"), 0)).collect();
+    rows[2].draggable = true;
+    open(rows, None)
+}
+
+/// Presses the row shown at `from`, moves to `to` and releases there; what
+/// that reports.
+fn drag(ui: &mut Ui, from: i16, to: Vec2<i16>) -> Vec<UiEvent> {
+    ui.handle_input(on_row(from), UiEvent::Move);
+    ui.handle_input(on_row(from), UiEvent::Press(MouseButton::Left));
+    ui.handle_input(to, UiEvent::Move);
+    ui.handle_input(to, UiEvent::Release(MouseButton::Left));
+    events(ui)
+}
+
+/// A drop reports the index the row then has, whichever way it went; at its
+/// own place, or within the slop, it is only a click.
+#[test]
+fn a_dragged_row_reports_where_it_drops() {
+    let half = Vec2::new(0, ROW / 2 - 2);
+    let cases = [
+        (on_row(0) - half, Some(0)),
+        (on_row(1) - half, Some(1)),
+        (on_row(1) + half, None),
+        (on_row(2) + half, None),
+        (on_row(3) + half, Some(3)),
+        (on_row(4) + half, Some(4)),
+        (Vec2::new(100, 290), Some(4)),
+        (on_row(2) + Vec2::new(0, 2), None),
+    ];
+    for (at, to) in cases {
+        let (mut ui, list) = draggable();
+        let mut expected = vec![UiEvent::Choice(2)];
+        expected.extend(to.map(|to| UiEvent::MoveRow { row: 2, to }));
+        assert_eq!(drag(&mut ui, 2, at), expected, "dropped at {at:?}");
+        assert_eq!(view(&list).rows()[2].label, "Row 2", "the application moves it");
+    }
+    let (mut ui, _list) = draggable();
+    assert_eq!(drag(&mut ui, 1, on_row(4)), [UiEvent::Choice(1)], "a row that does not drag");
+}
+
+#[test]
+fn escape_or_a_lost_pointer_puts_a_dragged_row_back() {
+    for escape in [true, false] {
+        let (mut ui, mut list) = draggable();
+        ui.handle_input(on_row(2), UiEvent::Press(MouseButton::Left));
+        ui.handle_input(on_row(4), UiEvent::Move);
+        match escape {
+            true => key(&mut ui, &mut list, NamedKey::Escape),
+            false => ui.cancel_capture(),
+        }
+        ui.handle_input(on_row(4), UiEvent::Release(MouseButton::Left));
+        assert_eq!(events(&mut ui), [UiEvent::Choice(2)]);
+    }
+}

@@ -6,6 +6,7 @@ use std::{ops::Range, time::Instant};
 use winit::{
     event::{ElementState, KeyEvent, MouseButton},
     keyboard::{Key, NamedKey},
+    window::CursorIcon,
 };
 
 use crate::{
@@ -39,6 +40,10 @@ const HIGHLIGHT_BAR: f32 = 2.0;
 const INDENT: f32 = 16.0;
 const CHEVRON: f32 = 16.0;
 const ICON: f32 = 22.0;
+/// How far the pointer moves before a pressed row is dragged.
+const DRAG_SLOP: f32 = 4.0;
+/// The line where a dragged row drops.
+const DROP_LINE: f32 = 2.0;
 
 /// One row: an icon, a label, and dimmed beside it at the right end a detail.
 /// In a tree a row's children are the deeper rows right after it.
@@ -54,6 +59,8 @@ pub struct ListRow {
     pub depth: u16,
     /// Whether its children are hidden.
     pub folded: bool,
+    /// Whether it can be dragged to another place.
+    pub draggable: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,6 +81,10 @@ pub enum Tone {
 /// on which folds or opens it, as Left and Right do on the highlighted row
 /// (else they highlight its parent or its first child); a fold reports
 /// `UiEvent::Fold`.
+///
+/// A `draggable` row follows the pointer once it is dragged, with a line
+/// where it would drop, and the drop reports `UiEvent::MoveRow`; Escape puts
+/// it back.
 pub struct ListView {
     pub width: UiUnit,
     pub height: UiUnit,
@@ -98,11 +109,23 @@ pub struct ListView {
     bar_hovered: bool,
     /// Where on the thumb it was taken, while it is dragged.
     drag: Option<f32>,
+    /// The pressed row that can be dragged.
+    moving: Option<Moving>,
     clicks: ClickCounter,
     /// The laid-out texts of the rows drawn last.
     texts: Vec<RowText>,
     /// Counts the row sets, so a text of an earlier set is never drawn.
     generation: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Moving {
+    row: usize,
+    /// Where it was pressed, and how far below the row's top.
+    pressed: Vec2<f32>,
+    grab: f32,
+    /// The pointer's height, once it is dragged.
+    at: Option<f32>,
 }
 
 struct RowText {
@@ -133,6 +156,7 @@ impl Default for ListView {
             gutter: 0.0,
             bar_hovered: false,
             drag: None,
+            moving: None,
             clicks: ClickCounter::default(),
             texts: Vec::new(),
             generation: 0,
@@ -223,6 +247,10 @@ impl ListView {
     }
 
     fn take_rows(&mut self, rows: Vec<ListRow>) {
+        // A drag goes on while the rows only show something else.
+        if rows.len() != self.rows.len() {
+            self.moving = None;
+        }
         self.rows = rows;
         self.tree = self.rows.iter().any(|row| row.depth > 0);
         self.show();
@@ -367,6 +395,44 @@ impl ListView {
             .flatten()
     }
 
+    /// The place among the rows shown a dragged row drops at with the
+    /// pointer at the height `y`: before the row shown there, or after all.
+    fn gap_at(&self, element: UiRef, y: f32) -> usize {
+        let at = ((y - self.top_of(element, 0)) / self.row).round().max(0.0);
+        (at as usize).min(self.shown.len())
+    }
+
+    /// The index the dragged row `moving` has once dropped, `None` where it
+    /// stays or is not dragged yet.
+    fn dropped(&self, element: UiRef, moving: Moving) -> Option<usize> {
+        let gap = self.gap_at(element, moving.at?);
+        let before = self.shown.get(gap).copied().unwrap_or(self.rows.len());
+        let to = before - usize::from(before > moving.row);
+        (to != moving.row).then_some(to)
+    }
+
+    /// The pointer moved with a draggable row pressed: drags it past the
+    /// slop, scrolling by a row where the pointer is past the list's edges.
+    fn drag_row(&mut self, element: UiRef, ui: &mut Ui, at: Vec2<f32>) {
+        let Some(moving) = &mut self.moving else {
+            return;
+        };
+        let moved = at - moving.pressed;
+        let slop = DRAG_SLOP * ui.scale_factor;
+        if moving.at.is_none() && moved.x.abs().max(moved.y.abs()) < slop {
+            return;
+        }
+        moving.at = Some(at.y);
+        ui.cursor_icon = CursorIcon::Grabbing;
+        ui.color_changed();
+        let (top, row) = (element.pos.y, self.row);
+        if at.y < top {
+            self.scroll_to(ui, self.scroll - row);
+        } else if at.y > top + self.view.y {
+            self.scroll_to(ui, self.scroll + row);
+        }
+    }
+
     /// Whether `at` is on `row`'s chevron.
     fn on_chevron(&self, element: UiRef, row: usize, at: Vec2<f32>, scale: f32) -> bool {
         if !self.tree || !self.has_children(row) {
@@ -410,12 +476,20 @@ impl ListView {
         Recipient::of(self.message, self.owner).send(ui, &element, event);
     }
 
-    /// Lays out the texts of the rows shown at `range` that have none yet,
-    /// in the slots of rows out of view. `width` is the rows' room.
+    /// The row that follows the pointer, and the pointer's height.
+    fn dragged(&self) -> Option<(Moving, f32)> {
+        let moving = self.moving?;
+        Some((moving, moving.at?))
+    }
+
+    /// Lays out the texts of the rows shown at `range`, and of the dragged
+    /// one, that have none yet, in the slots of rows out of view. `width` is
+    /// the rows' room.
     fn lay_out(&mut self, range: Range<usize>, width: f32, info: &DrawInfo) {
         let size = FontSize::Body.resolve(&info.theme.metrics);
         let physical = size * info.scale_factor;
         let generation = self.generation;
+        let dragged = self.dragged().map(|(moving, _)| moving.row);
         let (rows, shown, tree) = (&self.rows, &self.shown, self.tree);
         let room = |row: usize| width - lead(&rows[row], tree, info.scale_factor);
         let current = |text: &RowText| {
@@ -423,10 +497,11 @@ impl ListView {
                 && text.width == room(text.row)
                 && text.text.label.built_font_size == physical
         };
-        let in_view = |row: usize| shown.binary_search(&row).is_ok_and(|at| range.contains(&at));
+        let in_view = |row: usize| {
+            dragged == Some(row) || shown.binary_search(&row).is_ok_and(|at| range.contains(&at))
+        };
         let gap = DETAIL_GAP * info.scale_factor;
-        for at in range.clone() {
-            let row = shown[at];
+        for row in shown[range.clone()].iter().copied().chain(dragged) {
             if self.texts.iter().any(|text| text.row == row && current(text)) {
                 continue;
             }
@@ -471,6 +546,89 @@ impl ListView {
         self.texts
             .iter()
             .find(|text| text.row == row && text.generation == self.generation)
+    }
+
+    /// Draws `row`'s chevron, icon and texts with its top at `top`.
+    fn draw_row(
+        &self,
+        element: UiRef,
+        row: usize,
+        top: f32,
+        resources: &mut Resources,
+        info: &DrawInfo,
+    ) {
+        let scale = info.scale_factor;
+        let colors = &info.theme.colors;
+        let inset = (INSET * scale).round();
+        let left = element.pos.x + inset;
+        let middle = top + self.row * 0.5;
+        if self.tree && self.has_children(row) {
+            let center = Vec2::new(left + self.chevron_middle(row, scale), middle);
+            let mark = control::mark_size(info);
+            match self.rows[row].folded {
+                true => chevron_right(&mut resources.ui, info, center, mark, colors.dim),
+                false => chevron_down(&mut resources.ui, info, center, mark, colors.dim),
+            }
+        }
+        let Some(text) = self.text_of(row) else {
+            return;
+        };
+        let label = left + self.lead(row, scale);
+        let color = match self.rows[row].tone {
+            Tone::Normal => colors.text,
+            Tone::Dimmed => colors.dim,
+            Tone::Error => colors.error,
+        };
+        if let Some(icon) = self.rows[row].icon {
+            let center = Vec2::new(label - (ICON * 0.5 * scale).round(), middle);
+            text.icon.draw(resources, info, icon, center, color);
+        }
+        let right = element.pos.x + self.rows_width() - inset;
+        text.text.draw(
+            resources,
+            info,
+            label,
+            right,
+            top,
+            self.row,
+            (color, colors.dim),
+        );
+    }
+
+    /// Draws the dragged row under the pointer, over the others, and the
+    /// line where it would drop.
+    fn draw_dragged(&self, element: UiRef, resources: &mut Resources, info: &DrawInfo) {
+        let Some((moving, at)) = self.dragged() else {
+            return;
+        };
+        let colors = &info.theme.colors;
+        let left = element.pos.x;
+        let width = self.rows_width();
+        let mut fill = |info: &DrawInfo, color, top: f32, height: f32| {
+            let instance = UiInstance {
+                color,
+                border_color: RGBA::ZERO,
+                border: [0; 4],
+                pos: Vec2::new(left, top).into_i16(),
+                size: Vec2::new(width, height).into_i16(),
+                corner: 0,
+            };
+            resources.ui.add(MatType::Basic, instance, info);
+        };
+        let mut over = info.inner(info.z_index + 1);
+        over.clip = info.clip;
+        let top = (at - moving.grab)
+            .clamp(element.pos.y, element.pos.y + (self.view.y - self.row).max(0.0))
+            .round();
+        fill(&over, colors.surface_hover, top, self.row);
+        if self.dropped(element, moving).is_some() {
+            let mut line = info.inner(info.z_index + 2);
+            line.clip = info.clip;
+            let height = line_px(DROP_LINE, info.scale_factor);
+            let gap = self.top_of(element, self.gap_at(element, at));
+            fill(&line, colors.accent, (gap - height * 0.5).round(), height);
+        }
+        self.draw_row(element, moving.row, top, resources, &over);
     }
 }
 
@@ -524,20 +682,21 @@ impl Widget for ListView {
 
     fn draw_data(&mut self, element: UiRef, resources: &mut Resources, info: &mut DrawInfo) {
         let scale = info.scale_factor;
-        let theme = info.theme;
-        let colors = &theme.colors;
+        let colors = &info.theme.colors;
         let width = self.rows_width();
         let inset = (INSET * scale).round();
         let range = self.visible();
         self.lay_out(range.clone(), width - 2.0 * inset, info);
 
-        let mark = control::mark_size(info);
         let mut rows = info.inner(info.z_index);
         rows.clip(element.pos, Vec2::new(width, self.view.y));
         for at in range {
             let row = self.shown[at];
             let top = self.top_of(element, at);
-            let middle = top + self.row * 0.5;
+            // It is under the pointer; its place stays empty.
+            if self.dragged().is_some_and(|(moving, _)| moving.row == row) {
+                continue;
+            }
             let highlighted = self.highlight == Some(row);
             if highlighted || self.hovered == Some(row) {
                 resources.ui.add(
@@ -567,37 +726,9 @@ impl Widget for ListView {
                     &rows,
                 );
             }
-            let left = element.pos.x + inset;
-            if self.tree && self.has_children(row) {
-                let center = Vec2::new(left + self.chevron_middle(row, scale), middle);
-                match self.rows[row].folded {
-                    true => chevron_right(&mut resources.ui, &rows, center, mark, colors.dim),
-                    false => chevron_down(&mut resources.ui, &rows, center, mark, colors.dim),
-                }
-            }
-            if let Some(text) = self.text_of(row) {
-                let label = left + self.lead(row, scale);
-                let color = match self.rows[row].tone {
-                    Tone::Normal => colors.text,
-                    Tone::Dimmed => colors.dim,
-                    Tone::Error => colors.error,
-                };
-                if let Some(icon) = self.rows[row].icon {
-                    let center = Vec2::new(label - (ICON * 0.5 * scale).round(), middle);
-                    text.icon.draw(resources, &rows, icon, center, color);
-                }
-                let right = element.pos.x + width - inset;
-                text.text.draw(
-                    resources,
-                    &rows,
-                    label,
-                    right,
-                    top,
-                    self.row,
-                    (color, colors.dim),
-                );
-            }
+            self.draw_row(element, row, top, resources, &rows);
         }
+        self.draw_dragged(element, resources, &rows);
 
         if let Some(bar) = self.bar(element, scale) {
             let active = self.bar_hovered || self.drag.is_some();
@@ -628,6 +759,28 @@ impl Widget for ListView {
                 }
                 UiEvent::Release(MouseButton::Left) | UiEvent::CaptureLost => {
                     self.drag = None;
+                    ui.color_changed();
+                }
+                _ => {}
+            }
+            return InputResult::New;
+        }
+
+        if self.moving.is_some() {
+            match event {
+                UiEvent::Move => self.drag_row(element, ui, at),
+                UiEvent::Release(MouseButton::Left) => {
+                    if let Some(moving) = self.moving.take()
+                        && let Some(to) = self.dropped(element, moving)
+                    {
+                        let row = moving.row;
+                        self.report(element, ui, UiEvent::MoveRow { row, to });
+                    }
+                    ui.color_changed();
+                    ui.rehover = true;
+                }
+                UiEvent::CaptureLost => {
+                    self.moving = None;
                     ui.color_changed();
                 }
                 _ => {}
@@ -675,13 +828,29 @@ impl Widget for ListView {
                     return InputResult::New;
                 }
                 let clicks = self.clicks.click(at, Instant::now());
+                // Before the highlight can scroll the row.
+                let top = self.position(row).map(|at| self.top_of(element, at));
                 self.highlight_row(element, ui, row);
                 if clicks == 2 {
                     self.report(element, ui, UiEvent::Submit);
+                } else if let Some(top) = top.filter(|_| self.rows[row].draggable) {
+                    self.moving = Some(Moving {
+                        row,
+                        pressed: at,
+                        grab: at.y - top,
+                        at: None,
+                    });
+                    ui.selection.set_capture(element);
                 }
                 InputResult::New
             }
-            UiEvent::Move | UiEvent::HoverEnd => InputResult::New,
+            UiEvent::Move => {
+                if hovered.is_some_and(|row| self.rows[row].draggable) {
+                    ui.cursor_icon = CursorIcon::Grab;
+                }
+                InputResult::New
+            }
+            UiEvent::HoverEnd => InputResult::New,
             _ => InputResult::None,
         }
     }
@@ -711,6 +880,14 @@ impl ListView {
     pub(crate) fn key(&mut self, element: UiRef, ui: &mut Ui, key: &Key) -> InputResult {
         if self.shown.is_empty() {
             return InputResult::None;
+        }
+        if self.moving.is_some() {
+            if *key == Key::Named(NamedKey::Escape) {
+                self.moving = None;
+                ui.selection.captured = None;
+                ui.color_changed();
+            }
+            return InputResult::New;
         }
         if let (Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight), Some(row)) =
             (key, self.highlight)

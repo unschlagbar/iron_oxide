@@ -38,6 +38,10 @@ pub enum UiEvent {
     Menu(u16),
     /// A row of a tree list was folded or opened, by its index among all rows.
     Fold { row: usize, folded: bool },
+    /// A row of a list was dragged to another place: its index among all
+    /// rows, and the one it has once it is there. The list keeps its rows
+    /// until the application gives it the new ones.
+    MoveRow { row: usize, to: usize },
     /// The file dialog chose a file; [`Ui::take_chosen_file`] has it.
     ///
     /// [`Ui::take_chosen_file`]: crate::ui::Ui::take_chosen_file
